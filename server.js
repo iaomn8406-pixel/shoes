@@ -82,18 +82,18 @@ async function sbProducts(){if(!sbOn())return null;
 const RTY11_COLOURS=[
  {name:'Beige',colourAr:'بيج',theme:'Sandstone',img:'beige'},
  {name:'Black',colourAr:'اسود',theme:'Panda',img:'black'},
- {name:'Burgundy',colourAr:'برجندي',theme:'Burgundy',img:'burgundy'},
+ {name:'Brown',colourAr:'بني',theme:'Burgundy',img:'burgundy'},
  {name:'Olive',colourAr:'زيتي',theme:'Olive',img:'olive'}];
 let rty11Persisted=false;
 function fixRty11(products){
  let changed=null;
  for(const p of products){
   if(p.vendoorId!==6490&&!/RTY11/i.test(p.name||''))continue;
-  const ok=(p.colours||[]).length===4&&p.colours.every(c=>String(c.image||'').startsWith('data:image/webp')&&c.image.length>20000);
+  const ok=(p.colours||[]).length===4&&p.colours.every(c=>String(c.image||'').startsWith('data:image/webp')&&c.image.length>20000)&&JSON.stringify(p.sizes)==='[37,38,39,40,41]'&&p.colours.some(c=>c.name==='Brown');
   if(ok&&p.description&&p.description.length<90)continue;
   p.shortName='RTY11';p.category='Clogs';
   p.description='Comfort clogs with buckle strap and cork-style sole.';
-  p.fit='True to size';if(!p.sizes||!p.sizes.length)p.sizes=[41,42,43,44,45];
+  p.fit='True to size';p.sizes=[37,38,39,40,41]; // exact Vendoor RTY11 sizes
   p.colours=RTY11_COLOURS.map(c=>({name:c.name,colourAr:c.colourAr,theme:c.theme,sizes:p.sizes,image:RTY11_IMG[c.img]||''}));
   changed=p;
  }
