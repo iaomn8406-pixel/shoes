@@ -401,7 +401,7 @@ async function vendoorVariantTable(){
    table.push({vendoorId:p.vendoorId,name:p.name,rawKeys:Object.keys(raw||{}),variants:vars,rows,
      matched:rows.filter(r=>r.ok).length,total:rows.length});
   }catch(e){table.push({vendoorId:p.vendoorId,name:p.name,error:String(e.message||e),rows:[],matched:0,total:0})}}
- variantCache={at:Date.now(),data:table};return table}
+ if(table.every(t=>!t.error))variantCache={at:Date.now(),data:table};return table}
 
 function vImage(raw){let img=raw.main_photo||(Array.isArray(raw.images)&&raw.images[0])||'';
   if(!img)return '';
@@ -447,11 +447,19 @@ async function vendoorCatalogById(){
  for(const pr of list)if(pr&&pr.id)map.set(+pr.id,pr);
  vCatalogById={at:Date.now(),map};return map}
 async function vendoorRawProduct(id){
- const raw=await vendoorDetail(id);
- if(Object.keys(parseVendoorVariants(raw)).some(k=>k))return raw;
+ // Catalog list carries variants {colour:[sizes]}; detail endpoint often
+ // returns only sizes and intermittently "not found" after the first call.
  try{const map=await vendoorCatalogById();const cat=map.get(+id);
-   if(cat)return{...cat,...raw,variants:cat.variants||raw.variants,sizes:raw.sizes||cat.sizes}}catch(e){}
- return raw}
+   if(cat&&Object.keys(parseVendoorVariants(cat)).some(k=>k))return cat}catch(e){}
+ for(let attempt=0;attempt<3;attempt++){
+   try{const raw=await vendoorDetail(id);
+     if(Object.keys(parseVendoorVariants(raw)).some(k=>k))return raw;
+     try{const map=await vendoorCatalogById();const cat=map.get(+id);
+       if(cat)return{...cat,...raw,variants:cat.variants||raw.variants,sizes:raw.sizes||cat.sizes}}catch(e){}
+     return raw}
+   catch(e){vendoorToken=vTokenEnv()||null; // force fresh login and retry
+     if(attempt===2)throw e;await new Promise(r=>setTimeout(r,600))}}
+}
 async function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','SAMEORIGIN');
   res.setHeader('Referrer-Policy','same-origin');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
