@@ -4,7 +4,7 @@
 // ORDER_EMAIL_TO, ORDER_EMAIL_FROM, VENDOOR_BASE_URL, VENDOOR_EMAIL, VENDOOR_PASSWORD, VENDOOR_API_TOKEN
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
 const ROOT=__dirname,PORT=process.env.PORT||3000;let DBF=path.join(ROOT,'data','db.json');
-const SEED=require('./seed.js');
+const SEED=require('./seed.js');let INDEX_HTML='';try{INDEX_HTML=require('./index-html.js')}catch(e){}
 if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t)&&fs.existsSync(DBF))fs.copyFileSync(DBF,t);if(fs.existsSync(t))DBF=t}catch(e){}}
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.md':'text/plain; charset=utf-8'};
 function seedDb(){return{admin:{email:process.env.ADMIN_EMAIL||'',passwordHash:process.env.ADMIN_PASSWORD_HASH||''},products:JSON.parse(JSON.stringify(SEED.products)),users:[],orders:[],carts:[],events:[],outbox:[],messages:[],newsletter:[],shipping:SEED.shipping,defaultShipping:SEED.defaultShipping,freeShippingOver:SEED.freeShippingOver}}
@@ -223,7 +223,7 @@ async function handler(req,res){
   let fp=path.join(ROOT,p==='/'?'index.html':decodeURIComponent(p));
   if(!fp.startsWith(ROOT)||fp.includes(path.join('data','db.json'))||['server.js','seed.js'].includes(path.basename(fp)))return send(res,404,{error:'Not found'});
   fs.readFile(fp,(err,data)=>{if(err){ // SPA fallback for /admin etc
-      return fs.readFile(path.join(ROOT,'index.html'),(e2,d2)=>{res.writeHead(200,{'Content-Type':MIME['.html']});res.end(d2)})}
+      res.writeHead(200,{'Content-Type':MIME['.html']});return res.end(INDEX_HTML)}
     const type=MIME[path.extname(fp)]||'application/octet-stream';
     if((req.headers['accept-encoding']||'').includes('gzip')&&data.length>2048){const gz=zlib.gzipSync(data);res.writeHead(200,{'Content-Type':type,'Content-Encoding':'gzip','Cache-Control':'public, max-age=3600'});return res.end(gz)}
     res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=3600'});res.end(data)});
