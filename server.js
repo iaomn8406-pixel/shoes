@@ -4,7 +4,7 @@
 // ORDER_EMAIL_TO, ORDER_EMAIL_FROM, VENDOOR_BASE_URL, VENDOOR_EMAIL, VENDOOR_PASSWORD, VENDOOR_API_TOKEN
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
 const ROOT=__dirname,PORT=process.env.PORT||3000;let DBF=path.join(ROOT,'data','db.json');
-const SEED=require('./seed.js');let INDEX_HTML='';try{INDEX_HTML=require('./index-html.js')}catch(e){}
+const SEED=require('./seed.js');let RTY11_IMG={};try{RTY11_IMG=require('./rty11-images.js')}catch(e){}let INDEX_HTML='';try{INDEX_HTML=require('./index-html.js')}catch(e){}
 if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t)&&fs.existsSync(DBF))fs.copyFileSync(DBF,t);if(fs.existsSync(t))DBF=t}catch(e){}}
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.md':'text/plain; charset=utf-8'};
 function seedDb(){return{admin:{email:process.env.ADMIN_EMAIL||'',passwordHash:process.env.ADMIN_PASSWORD_HASH||''},products:JSON.parse(JSON.stringify(SEED.products)),users:[],orders:[],carts:[],events:[],outbox:[],messages:[],newsletter:[],shipping:SEED.shipping,defaultShipping:SEED.defaultShipping,freeShippingOver:SEED.freeShippingOver,freeShippingEnabled:!!SEED.freeShippingEnabled}}
@@ -15,7 +15,7 @@ const save=()=>{try{fs.mkdirSync(path.dirname(DBF),{recursive:true});const t=DBF
 // Prompt theme per colourway name: fill missing/invalid themes (e.g. admin or
 // Supabase rows created without one) so no colourway falls back to a wrong
 // stage colour. A valid theme already in the data always wins.
-const THEME_BY_COLOUR={Black:'Panda','Black-White':'Panda','Black-Grey':'Panda',White:'Glacier',Beige:'Sandstone',Grey:'Glacier',Gray:'Glacier',Navy:'Navy',Burgundy:'Burgundy',Blue:'Aqua','Light Blue':'Aqua',Pink:'Rose',Red:'Coral',Orange:'Ember',Olive:'Olive',Purple:'Lavender',Lavender:'Lavender'};
+const THEME_BY_COLOUR={Black:'Panda','Black-White':'Panda','Black-Grey':'Panda',White:'Glacier',Beige:'Sandstone',Grey:'Glacier',Gray:'Glacier',Navy:'Navy',Burgundy:'Burgundy',Blue:'Aqua','Light Blue':'Aqua',Pink:'Rose',Red:'Coral',Orange:'Ember',Olive:'Olive',Purple:'Lavender',Lavender:'Lavender',Brown:'Sandstone',Green:'Olive'};
 const VALID_THEMES=new Set(['Glacier','Aqua','Olive','Volt','Sandstone','Ember','Coral','Rose','Burgundy','Lavender','Navy','Panda']);
 const withThemes=products=>products.map(p=>({...p,colours:(p.colours||[]).map(c=>({...c,theme:VALID_THEMES.has(c.theme)?c.theme:(THEME_BY_COLOUR[c.name]||'Panda')}))}));
 // Supabase persistence: products written/read here when env set, so imports
@@ -69,14 +69,40 @@ async function sbProducts(){if(!sbOn())return null;
     else return{products:[],error:sbError}}
   sbError='';return{products:rows.map(sbProd)}}
  catch(e){sbError=String(e.message||e);return{products:null,error:sbError}}}
+
+// RTY11 (Vendoor 6490) was imported with one colour and the whole stacked
+// photo. Its photo actually shows 4 colourways (beige/black/burgundy/olive);
+// replace with per-colour transparent cutouts + simple description, and
+// persist back to Supabase so admin/store stay fixed.
+const RTY11_COLOURS=[
+ {name:'Beige',colourAr:'بيج',theme:'Sandstone',img:'beige'},
+ {name:'Black',colourAr:'اسود',theme:'Panda',img:'black'},
+ {name:'Burgundy',colourAr:'برجندي',theme:'Burgundy',img:'burgundy'},
+ {name:'Olive',colourAr:'زيتي',theme:'Olive',img:'olive'}];
+let rty11Persisted=false;
+function fixRty11(products){
+ let changed=null;
+ for(const p of products){
+  if(p.vendoorId!==6490&&!/RTY11/i.test(p.name||''))continue;
+  const ok=(p.colours||[]).length===4&&p.colours.every(c=>String(c.image||'').startsWith('data:image/webp')&&c.image.length>20000);
+  if(ok&&p.description&&p.description.length<90)continue;
+  p.shortName='RTY11';p.category='Clogs';
+  p.description='Comfort clogs with buckle strap and cork-style sole.';
+  p.fit='True to size';if(!p.sizes||!p.sizes.length)p.sizes=[41,42,43,44,45];
+  p.colours=RTY11_COLOURS.map(c=>({name:c.name,colourAr:c.colourAr,theme:c.theme,sizes:p.sizes,image:RTY11_IMG[c.img]||''}));
+  changed=p;
+ }
+ return changed}
 // Merge: local/seed base, Supabase wins per slug/vendoorId, Supabase-only added.
 async function mergedProducts(){const base=db.products.map(p=>({...p}));
  const sb=await sbProducts();
- if(!sb)return{products:base,persistence:'local',error:''};
- if(!sb.products)return{products:base,persistence:'supabase-error',error:sb.error||sbError};
+ if(!sb){fixRty11(base);return{products:base,persistence:'local',error:''}}
+ if(!sb.products){fixRty11(base);return{products:base,persistence:'supabase-error',error:sb.error||sbError}}
  const out=[...base];
  for(const sp of sb.products){const i=out.findIndex(x=>x.id===sp.id||(sp.vendoorId&&x.vendoorId===sp.vendoorId));
    if(i>=0)out[i]={...out[i],...sp};else out.push(sp)}
+ const fixed=fixRty11(out);
+ if(fixed&&!rty11Persisted){rty11Persisted=true;sbUpsert([fixed]).catch(()=>{})}
  return{products:out,persistence:'supabase',error:''}}
 async function supabaseCatalog(){const m=await mergedProducts();
  let shipping=db.shipping;
@@ -235,7 +261,10 @@ function normalizeVendoor(raw,over={}){
   const buy=+raw.purchasing_price||0,comm=+raw.commission||0;
   const price=+over.price||+raw.minimum_price||(buy+comm)||buy||0;
   const name=String(raw.name||'').replace(/\([^)]*\)/g,'').replace(/\s+/g,' ').trim();
-  const desc=String(raw.description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,160);
+  let desc=String(raw.description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')
+    .replace(/لينك الميديا|رابط الميديا|media link/gi,'').trim();
+  desc=desc.length>110?desc.slice(0,110).replace(/\s+\S*$/,'')+'…':desc;
+  if(!desc)desc='Everyday comfort, true to size.';
   return{vendoorId:+raw.id||null,name,shortName:shortName(name),price,compareAtPrice:over.compareAtPrice?+over.compareAtPrice:null,
     minPrice:+raw.minimum_price||null,maxPrice:+raw.maximum_price||null,buyPrice:buy||null,commission:comm||null,
     stock:50,active:true,category:over.category||'Sneakers',sizes:sizes.length?sizes:[41,42,43,44,45],

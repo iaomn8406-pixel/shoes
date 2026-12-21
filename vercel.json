@@ -1,7 +1,7 @@
 {
   "functions": {
     "api/[...path].js": {
-      "includeFiles": "{seed.js,data/db.json}"
+      "includeFiles": "{seed.js,rty11-images.js,data/db.json}"
     }
   }
 }
