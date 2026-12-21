@@ -143,6 +143,9 @@ async function sbOrders(){if(!sbOn())return[];
 async function mergedOrders(){const sb=await sbOrders();const out=[...db.orders];
  for(const o of sb)if(!out.some(x=>x.code===o.code))out.push(o);
  out.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));return out}
+async function sbOrderDelete(code){if(!sbOn())return{ok:false,skipped:true};
+ try{await sbFetch('orders?code=eq.'+encodeURIComponent(code),{method:'DELETE',headers:{Prefer:'return=minimal'}});
+  return{ok:true}}catch(e){return{ok:false,error:String(e.message||e)}}}
 
 // Customers/carts persist to Supabase (serverless JSON lost registrations
 // between instances: register in one browser, login not found in another).
@@ -449,7 +452,8 @@ async function handler(req,res){
         abandoned:db.carts.filter(c=>c.items.length).length,events:db.events.length,
         recentOrders:allOrders.slice(0,10),vendoorConfigured:vConfigured(),vendoorDryRun:vDryRun(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY})}
       if(p==='/api/admin/orders')return send(res,200,{orders:await mergedOrders(),vendoorDryRun:vDryRun()});
-      if(p==='/api/admin/order-status'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);
+      if(p==='/api/admin/order-status'&&req.method==='POST'){const b=await body(req);let o=db.orders.find(x=>x.id===b.id||x.code===b.id);
+        if(!o){o=(await mergedOrders()).find(x=>x.id===b.id||x.code===b.id);if(o)db.orders.push(o)}
         if(!o)return send(res,404,{error:'Order not found'});
         const allowed=['new','confirmed','preparing','shipped','delivered','cancelled'];
         if(!allowed.includes(b.status))return send(res,400,{error:'Bad status'});
@@ -464,6 +468,14 @@ async function handler(req,res){
         if(!o)return send(res,404,{error:'Order not found'});
         if(o.vendoor&&o.vendoor.forwarded)return send(res,200,{order:o,alreadySent:true});
         o.vendoor=await vendoorForward(o);save();await sbOrderUpsert(o);return send(res,200,{order:o})}
+      if(p==='/api/admin/delete-order'&&req.method==='POST'){const b=await body(req);
+        const o=(await mergedOrders()).find(x=>x.id===b.id||x.code===b.id);
+        if(!o)return send(res,404,{error:'Order not found'});
+        const sb=await sbOrderDelete(o.code);
+        if(sbOn()&&!sb.ok)return send(res,502,{error:'Could not delete from Supabase: '+sb.error});
+        if(o.status!=='cancelled')o.items.forEach(i=>{const prod=db.products.find(x=>x.id===i.productId);if(prod&&prod.stock!=null)prod.stock+=i.qty});
+        db.orders=db.orders.filter(x=>x.code!==o.code);save();
+        return send(res,200,{ok:true,deleted:o.code})}
       if(p==='/api/admin/products'&&req.method==='GET'){const m=await mergedProducts();db.products=m.products;return send(res,200,{products:m.products,persistence:m.persistence,persistenceError:m.error||''})}
       if(p==='/api/admin/products'&&req.method==='POST'){const b=await body(req);
         if(b.id){const prod=db.products.find(x=>x.id===b.id);if(!prod)return send(res,404,{error:'Not found'});

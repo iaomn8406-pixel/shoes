@@ -848,7 +848,7 @@ async function adminHome(tab='overview'){
  if(tab==='orders'){const{orders,vendoorDryRun}=await api('/api/admin/orders');
    B.innerHTML=(vendoorDryRun?'<p class="err">⚠️ VENDOOR_DRY_RUN=1 in Vercel: orders are NOT sent to Vendoor. Set VENDOOR_DRY_RUN=0, Redeploy, then press Re-forward on the order.</p>':'')+(orders.length?orders.map(o=>`<div class="card" style="margin-bottom:12px;text-align:left">
    <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b>${o.code}</b><span class="sub2">${new Date(o.createdAt).toLocaleString()}</span>
-   <select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></div>
+   <span style="display:flex;gap:8px;align-items:center"><select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select><button class="btn" style="background:#C8102E;padding:8px 14px" onclick="deleteOrder('${o.id}','${o.code}')">🗑 Delete order</button></span></div>
    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px">
    <div><div class="sub2">Customer</div><b>${o.customer.name}</b><br>${o.customer.phone}${o.customer.phone2?'<br>'+o.customer.phone2:''}</div>
    <div><div class="sub2">Address</div>${o.customer.governorate}${o.customer.area?' — '+o.customer.area:''}<br>${o.customer.address}</div>
@@ -921,6 +921,7 @@ async function adminHome(tab='overview'){
    (outbox.length?outbox.map(m=>`<div class="cartline"><div style="flex:1"><b>${m.subject}</b><br>${m.to} · ${m.sent?'sent':'stored (Resend not configured)'} · ${new Date(m.at).toLocaleString()}</div></div>`).join(''):'No emails yet.')}
  }catch(e){B.innerHTML='<p class="err">'+e.message+'</p>'}}
 async function setStatus(id,status){try{await api('/api/admin/order-status',{method:'POST',body:JSON.stringify({id,status})});toast('Order '+status+' — customer emailed');adminHome('orders')}catch(e){toast(e.message)}}
+async function deleteOrder(id,code){if(!confirm('Delete order '+code+' entirely? This removes it from the admin and database permanently (not just cancel).'))return;try{await api('/api/admin/delete-order',{method:'POST',body:JSON.stringify({id})});toast('Order '+code+' deleted');adminHome('orders')}catch(e){toast(e.message)}}
 async function reforward(id){try{const{order}=await api('/api/admin/reforward',{method:'POST',body:JSON.stringify({id})});toast(order.vendoor.forwarded?'Sent to Vendoor':'Not sent: '+order.vendoor.reason);adminHome('orders')}catch(e){toast(e.message)}}
 async function saveProduct(id){try{await api('/api/admin/products',{method:'POST',body:JSON.stringify({id,
  name:$('#n-'+id).value,price:+$('#pr-'+id).value,compareAtPrice:$('#cp-'+id).value?+$('#cp-'+id).value:null,category:$('#ct-'+id).value,stock:+$('#st-'+id).value,
