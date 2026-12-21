@@ -1,4 +1,7 @@
 {
-  "functions": { "api/index.js": { "includeFiles": "{index.html,products-seed.js,seed.js,data/db.json}" } },
-  "rewrites": [ { "source": "/(.*)", "destination": "/api/index.js" } ]
+  "functions": {
+    "api/[...path].js": {
+      "includeFiles": "{seed.js,data/db.json}"
+    }
+  }
 }
