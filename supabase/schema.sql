@@ -113,3 +113,19 @@ create policy "public read shipping" on public.shipping_rates
   for select using (true);
 -- No public policies on customers/orders/carts/journey_events/email_outbox:
 -- anon/authenticated keys get no access; service_role (server only) does.
+
+-- Migration for tables created by an earlier version of this file
+-- (safe to re-run; adds any column the current code writes).
+alter table public.products add column if not exists compare_at_price numeric(10,2);
+alter table public.products add column if not exists vendoor_id bigint;
+alter table public.products add column if not exists stock int;
+alter table public.products add column if not exists active boolean not null default true;
+alter table public.products add column if not exists category text;
+alter table public.products add column if not exists sizes jsonb not null default '[]'::jsonb;
+alter table public.products add column if not exists fit text;
+alter table public.products add column if not exists description text;
+alter table public.products add column if not exists colours jsonb not null default '[]'::jsonb;
+alter table public.products add column if not exists sort_order int not null default 0;
+alter table public.products add column if not exists created_at timestamptz not null default now();
+alter table public.products add column if not exists updated_at timestamptz not null default now();
+notify pgrst, 'reload schema';

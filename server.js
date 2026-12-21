@@ -32,21 +32,40 @@ async function sbFetch(path,opts={}){const{url,key}=sbEnv();
 const sbRow=p=>({slug:p.id,vendoor_id:p.vendoorId||null,name:p.name,price:p.price,compare_at_price:p.compareAtPrice||null,
  stock:p.stock??50,active:p.active!==false,category:p.category||'Sneakers',sizes:p.sizes||[],fit:p.fit||'',
  description:p.description||'',colours:p.colours||[],sort_order:p.sortOrder||0,updated_at:new Date().toISOString()});
-const sbProd=r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,
- category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[],
- compareAtPrice:r.compare_at_price?+r.compare_at_price:null});
+const sbProd=r=>{const colours=(r.colours||[]).filter(c=>c&&!c._meta);
+ const meta=((r.colours||[]).find(c=>c&&c._meta)||{})._meta||{};
+ return{id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,
+ category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours,
+ compareAtPrice:(r.compare_at_price??meta.compare_at_price)?+(r.compare_at_price??meta.compare_at_price):null}};
+// Older Supabase tables may lack newer columns (e.g. compare_at_price added
+// after the table was created). PostgREST then 400s the whole upsert, so on
+// "Could not find the 'x' column" strip that field and retry; meaningful
+// stripped values are stashed in the colours jsonb as {_meta:{...}} and
+// restored by sbProd, so imports/discounts work before the migration runs.
 async function sbUpsert(products){if(!sbOn()||!products.length)return{ok:false,skipped:true};
- try{await sbFetch('products?on_conflict=slug',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
-   body:JSON.stringify(products.map(sbRow))});sbError='';return{ok:true}}
- catch(e){sbError=String(e.message||e);return{ok:false,error:sbError}}}
+ let rows=products.map(sbRow);const stripped=new Set();
+ for(let attempt=0;attempt<12;attempt++){
+  try{await sbFetch('products?on_conflict=slug',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
+    body:JSON.stringify(rows)});sbError='';return{ok:true,...(stripped.size?{stripped:[...stripped]}:{})}}
+  catch(e){const msg=String(e.message||e);
+   const m=msg.match(/Could not find the '([a-zA-Z0-9_]+)' column/)||msg.match(/column "?([a-zA-Z0-9_]+)"? of relation/);
+   if(!m||stripped.has(m[1])||!rows.some(r=>m[1] in r)){sbError=msg;return{ok:false,error:sbError}}
+   const col=m[1];stripped.add(col);
+   rows=rows.map(r=>{const{ [col]:val,...rest}=r;
+    if(col==='compare_at_price'&&val!=null&&Array.isArray(rest.colours))
+     rest.colours=[...rest.colours.filter(c=>!(c&&c._meta)),{_meta:{compare_at_price:val}}];
+    return rest})}}
+ sbError='Supabase upsert failed after stripping unknown columns';return{ok:false,error:sbError}}
 async function sbDelete(id){if(!sbOn())return{ok:false,skipped:true};
  try{await sbFetch('products?slug=eq.'+encodeURIComponent(id),{method:'DELETE',headers:{Prefer:'return=minimal'}});
   sbError='';return{ok:true}}catch(e){sbError=String(e.message||e);return{ok:false,error:sbError}}}
 async function sbProducts(){if(!sbOn())return null;
- try{let rows=await sbFetch('products?select=*&order=sort_order,created_at');
+ const list=async()=>{try{return await sbFetch('products?select=*&order=sort_order,created_at')}
+   catch(e){if(/sort_order|created_at/.test(String(e.message||e)))return sbFetch('products?select=*');throw e}};
+ try{let rows=await list();
   if(!rows.length){const seed=SEED.products.map((p,i)=>({...p,sortOrder:i}));
     const up=await sbUpsert(seed);
-    if(up.ok)rows=await sbFetch('products?select=*&order=sort_order,created_at');
+    if(up.ok)rows=await list();
     else return{products:[],error:sbError}}
   sbError='';return{products:rows.map(sbProd)}}
  catch(e){sbError=String(e.message||e);return{products:null,error:sbError}}}
