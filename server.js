@@ -396,7 +396,7 @@ async function vendoorVariantTable(){
    for(const c of(p.colours||[])){const sizes=(c.sizes&&c.sizes.length?c.sizes:p.sizes)||[];
      for(const sz of sizes){const r=resolveVendoorVariant(raw,c.name,c.colourAr,sz);
        rows.push({colour:c.name,size:sz,ok:r.ok,vendoorColour:r.colour||null,vendoorSize:r.size||null,...(r.ok?{}:{reason:r.reason})})}}
-   table.push({vendoorId:p.vendoorId,name:p.name,variants:vars,rows,
+   table.push({vendoorId:p.vendoorId,name:p.name,rawKeys:Object.keys(raw||{}),variantFields:Object.fromEntries(Object.entries(raw||{}).filter(([k])=>/variant|color|colour|size|attribute|option|stock/i.test(k)).map(([k,v])=>[k,JSON.stringify(v).slice(0,600)])),variants:vars,rows,
      matched:rows.filter(r=>r.ok).length,total:rows.length});
   }catch(e){table.push({vendoorId:p.vendoorId,name:p.name,error:String(e.message||e),rows:[],matched:0,total:0})}}
  variantCache={at:Date.now(),data:table};return table}
