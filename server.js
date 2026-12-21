@@ -18,13 +18,53 @@ const save=()=>{try{fs.mkdirSync(path.dirname(DBF),{recursive:true});const t=DBF
 const THEME_BY_COLOUR={Black:'Panda','Black-White':'Panda','Black-Grey':'Panda',White:'Glacier',Beige:'Sandstone',Grey:'Glacier',Gray:'Glacier',Navy:'Navy',Burgundy:'Burgundy',Blue:'Aqua','Light Blue':'Aqua',Pink:'Rose',Red:'Coral',Orange:'Ember',Olive:'Olive',Purple:'Lavender',Lavender:'Lavender'};
 const VALID_THEMES=new Set(['Glacier','Aqua','Olive','Volt','Sandstone','Ember','Coral','Rose','Burgundy','Lavender','Navy','Panda']);
 const withThemes=products=>products.map(p=>({...p,colours:(p.colours||[]).map(c=>({...c,theme:VALID_THEMES.has(c.theme)?c.theme:(THEME_BY_COLOUR[c.name]||'Panda')}))}));
-// Optional Supabase catalogue read: used only when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set.
-async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;if(!url||!key)return null;
- try{const h={apikey:key,Authorization:'Bearer '+key};const[pr,sr]=await Promise.all([fetch(url+'/rest/v1/products?select=*&active=eq.true&order=sort_order',{headers:h}),fetch(url+'/rest/v1/shipping_rates?select=*',{headers:h})]);
- if(!pr.ok)return null;const rows=await pr.json();if(!rows.length)return null;
- const products=withThemes(rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[],compareAtPrice:r.compare_at_price?+r.compare_at_price:null})));
- let shipping=db.shipping;if(sr.ok){const srows=await sr.json();if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}
- return{products,shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'supabase'}}catch(e){return null}}
+// Supabase persistence: products written/read here when env set, so imports
+// survive serverless instances (the /tmp JSON db does not). Seed upserted on
+// first load when the table is empty; failures are reported, never silent.
+const sbEnv=()=>({url:(process.env.SUPABASE_URL||'').replace(/\/$/,''),key:process.env.SUPABASE_SERVICE_ROLE_KEY||''});
+const sbOn=()=>{const e=sbEnv();return !!(e.url&&e.key)};
+let sbError='';
+async function sbFetch(path,opts={}){const{url,key}=sbEnv();
+ const r=await fetch(url+'/rest/v1/'+path,{...opts,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json',Prefer:'return=representation',...(opts.headers||{})}});
+ const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}
+ if(!r.ok)throw new Error('Supabase '+r.status+': '+String((j&&(j.message||j.hint))||t).slice(0,180));
+ return j}
+const sbRow=p=>({slug:p.id,vendoor_id:p.vendoorId||null,name:p.name,price:p.price,compare_at_price:p.compareAtPrice||null,
+ stock:p.stock??50,active:p.active!==false,category:p.category||'Sneakers',sizes:p.sizes||[],fit:p.fit||'',
+ description:p.description||'',colours:p.colours||[],sort_order:p.sortOrder||0,updated_at:new Date().toISOString()});
+const sbProd=r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,
+ category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[],
+ compareAtPrice:r.compare_at_price?+r.compare_at_price:null});
+async function sbUpsert(products){if(!sbOn()||!products.length)return{ok:false,skipped:true};
+ try{await sbFetch('products?on_conflict=slug',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
+   body:JSON.stringify(products.map(sbRow))});sbError='';return{ok:true}}
+ catch(e){sbError=String(e.message||e);return{ok:false,error:sbError}}}
+async function sbDelete(id){if(!sbOn())return{ok:false,skipped:true};
+ try{await sbFetch('products?slug=eq.'+encodeURIComponent(id),{method:'DELETE',headers:{Prefer:'return=minimal'}});
+  sbError='';return{ok:true}}catch(e){sbError=String(e.message||e);return{ok:false,error:sbError}}}
+async function sbProducts(){if(!sbOn())return null;
+ try{let rows=await sbFetch('products?select=*&order=sort_order,created_at');
+  if(!rows.length){const seed=SEED.products.map((p,i)=>({...p,sortOrder:i}));
+    const up=await sbUpsert(seed);
+    if(up.ok)rows=await sbFetch('products?select=*&order=sort_order,created_at');
+    else return{products:[],error:sbError}}
+  sbError='';return{products:rows.map(sbProd)}}
+ catch(e){sbError=String(e.message||e);return{products:null,error:sbError}}}
+// Merge: local/seed base, Supabase wins per slug/vendoorId, Supabase-only added.
+async function mergedProducts(){const base=db.products.map(p=>({...p}));
+ const sb=await sbProducts();
+ if(!sb)return{products:base,persistence:'local',error:''};
+ if(!sb.products)return{products:base,persistence:'supabase-error',error:sb.error||sbError};
+ const out=[...base];
+ for(const sp of sb.products){const i=out.findIndex(x=>x.id===sp.id||(sp.vendoorId&&x.vendoorId===sp.vendoorId));
+   if(i>=0)out[i]={...out[i],...sp};else out.push(sp)}
+ return{products:out,persistence:'supabase',error:''}}
+async function supabaseCatalog(){const m=await mergedProducts();
+ let shipping=db.shipping;
+ if(sbOn()){try{const srows=await sbFetch('shipping_rates?select=*');
+   if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}catch{}}
+ return{products:withThemes(m.products.filter(x=>x.active)),shipping,freeOver:db.freeShippingOver,
+  freeShippingEnabled:!!db.freeShippingEnabled,source:m.persistence,persistenceError:m.error||''}}
 const uid=()=>crypto.randomBytes(8).toString('hex');
 const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
 const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
@@ -154,11 +194,16 @@ async function vendoorSearchByName(q){
 const COLOUR_AR={'اسود':'Black','أسود':'Black','ابيض':'White','أبيض':'White','رمادي':'Grey','بيج':'Beige','كحلي':'Navy','برجندي':'Burgundy','ازرق':'Blue','أزرق':'Blue','لبني':'Light Blue','احمر':'Red','أحمر':'Red','بينك':'Pink','وردي':'Pink','اخضر':'Green','أخضر':'Green','زيتي':'Olive','برتقالي':'Orange','بنفسجي':'Lavender','موف':'Lavender','بني':'Brown','دهبي':'Gold','فضي':'Grey'};
 function vImage(raw){let img=raw.main_photo||(Array.isArray(raw.images)&&raw.images[0])||'';
   if(!img)return '';
-  if(/^https?:\/\//.test(img))return img;
   const file=String(img).split('/').pop();
+  if(/^https?:\/\//.test(img)&&!/storage\/products_image/.test(img))return img;
   // Atlas-verified: API path /storage/products_image/<file> is dead; real file
   // lives at /uploads/products_images/<vendoorId-4829>/<file>.
   return VB()+'/uploads/products_images/'+(+raw.id-4829)+'/'+file}
+function shortName(name){const n=String(name||'').trim();
+ const code=n.match(/[A-Za-z]{1,6}\d{1,4}[A-Za-z]?/);
+ const latin=n.replace(/[^A-Za-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+ if(/[\u0600-\u06FF]/.test(n))return code?code[0].toUpperCase():(latin||'SNEAKERS');
+ return n.length>26?n.split(' ').slice(0,3).join(' '):n}
 function normalizeVendoor(raw,over={}){
   const variants=(raw.variants&&typeof raw.variants==='object'&&!Array.isArray(raw.variants))?raw.variants:{};
   const img=vImage(raw);
@@ -171,8 +216,8 @@ function normalizeVendoor(raw,over={}){
   const buy=+raw.purchasing_price||0,comm=+raw.commission||0;
   const price=+over.price||+raw.minimum_price||(buy+comm)||buy||0;
   const name=String(raw.name||'').replace(/\([^)]*\)/g,'').replace(/\s+/g,' ').trim();
-  const desc=String(raw.description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,600);
-  return{vendoorId:+raw.id||null,name,price,compareAtPrice:over.compareAtPrice?+over.compareAtPrice:null,
+  const desc=String(raw.description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,160);
+  return{vendoorId:+raw.id||null,name,shortName:shortName(name),price,compareAtPrice:over.compareAtPrice?+over.compareAtPrice:null,
     minPrice:+raw.minimum_price||null,maxPrice:+raw.maximum_price||null,buyPrice:buy||null,commission:comm||null,
     stock:50,active:true,category:over.category||'Sneakers',sizes:sizes.length?sizes:[41,42,43,44,45],
     fit:'True to size',description:desc,colours,image:img};
@@ -189,8 +234,8 @@ async function handler(req,res){
   if(p.startsWith('/api/')){
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
-    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY});
-    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:withThemes(db.products.filter(x=>x.active)),shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'seed'})}
+    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY,supabaseConfigured:sbOn(),supabaseError:sbError});
+    if(p==='/api/products'&&req.method==='GET'){return send(res,200,await supabaseCatalog())}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled});
     // tracking (customer journey)
     if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
@@ -220,7 +265,7 @@ async function handler(req,res){
       if(!c.name||!/^01[0-9]{9}$/.test(String(c.phone||''))||!c.governorate||!c.address)return send(res,400,{error:'Name, Egyptian mobile (01xxxxxxxxx), governorate and address required'});
       if(c.phone2&&c.phone2===c.phone)return send(res,400,{error:'Second phone must differ'});
       if(!Array.isArray(b.items)||!b.items.length)return send(res,400,{error:'Cart is empty'});
-      const items=[];let subtotal=0;
+      const items=[];let subtotal=0;db.products=(await mergedProducts()).products;
       for(const it of b.items){const prod=db.products.find(x=>x.id===it.productId&&x.active);
         if(!prod)return send(res,400,{error:'Unknown product'});
         if(!prod.sizes.includes(+it.size))return send(res,400,{error:`Size ${it.size} unavailable for ${prod.name}`});
@@ -276,13 +321,13 @@ async function handler(req,res){
         return send(res,200,{order:o})}
       if(p==='/api/admin/reforward'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);if(!o)return send(res,404,{error:'Not found'});
         o.vendoor=await vendoorForward(o);save();return send(res,200,{order:o})}
-      if(p==='/api/admin/products'&&req.method==='GET')return send(res,200,{products:db.products});
+      if(p==='/api/admin/products'&&req.method==='GET'){const m=await mergedProducts();db.products=m.products;return send(res,200,{products:m.products,persistence:m.persistence,persistenceError:m.error||''})}
       if(p==='/api/admin/products'&&req.method==='POST'){const b=await body(req);
         if(b.id){const prod=db.products.find(x=>x.id===b.id);if(!prod)return send(res,404,{error:'Not found'});
-          ['name','price','compareAtPrice','stock','active','sizes','colours','description','category','vendoorId','fit'].forEach(k=>{if(b[k]!==undefined)prod[k]=b[k]});save();return send(res,200,{product:prod})}
+          ['name','shortName','price','compareAtPrice','stock','active','sizes','colours','description','category','vendoorId','fit'].forEach(k=>{if(b[k]!==undefined)prod[k]=b[k]});if(b.name&&!b.shortName)prod.shortName=shortName(b.name);save();const sb=await sbUpsert([prod]);return send(res,sb.ok||sb.skipped?200:502,{product:prod,persisted:!!sb.ok,...(sb.error?{error:'Saved locally but Supabase failed: '+sb.error}:{})})}
         if(!b.name||!b.price)return send(res,400,{error:'Name and price required'});
         const prod={id:uid(),name:b.name,price:+b.price,compareAtPrice:b.compareAtPrice?+b.compareAtPrice:null,stock:b.stock??50,active:true,sizes:b.sizes||[41,42,43,44,45],colours:b.colours||[],description:b.description||'',category:b.category||'Sneakers',fit:b.fit||'True to size',vendoorId:b.vendoorId||null};
-        db.products.push(prod);save();return send(res,201,{product:prod})}
+        prod.shortName=shortName(prod.name);db.products.push(prod);save();const sb=await sbUpsert([prod]);return send(res,sb.ok||sb.skipped?201:502,{product:prod,persisted:!!sb.ok,...(sb.error?{error:'Saved locally but Supabase failed: '+sb.error}:{})})}
       if(p==='/api/admin/vendoor-search'&&req.method==='POST'){try{
         if(!vConfigured())return send(res,400,{error:vMissingMsg()});
         const b=await body(req),q=String(b.query||'').trim();if(!q)return send(res,400,{error:'Paste a Vendoor link/ID or type a product name'});
@@ -297,7 +342,9 @@ async function handler(req,res){
         const b=await body(req);if(!b.vendoorId)return send(res,400,{error:'vendoorId required'});
         const raw=await vendoorDetail(b.vendoorId);
         const norm=normalizeVendoor(raw,{price:b.price,compareAtPrice:b.compareAtPrice,category:b.category});
-        if(b.image&&/^data:image\/(png|webp|jpeg);base64,/.test(b.image)&&b.image.length<1800000)
+        if(Array.isArray(b.images))norm.colours.forEach((c,i)=>{const im=b.images[i]||b.images[0];
+          if(im&&/^data:image\/(png|webp|jpeg);base64,/.test(im)&&im.length<1800000)c.image=im});
+        else if(b.image&&/^data:image\/(png|webp|jpeg);base64,/.test(b.image)&&b.image.length<1800000)
           norm.colours.forEach(c=>c.image=b.image);
         if(norm.minPrice&&norm.price<norm.minPrice)return send(res,400,{error:'Price below Vendoor minimum '+norm.minPrice+' EGP'});
         if(norm.maxPrice&&norm.price>norm.maxPrice)return send(res,400,{error:'Price above Vendoor maximum '+norm.maxPrice+' EGP'});
@@ -305,15 +352,15 @@ async function handler(req,res){
         if(ex){ // refresh from Vendoor but keep existing clean cut-out images per colour
           const oldImg={};(ex.colours||[]).forEach(c=>{if(c.image)oldImg[c.name]=c.image});
           norm.colours.forEach(c=>{if(oldImg[c.name])c.image=oldImg[c.name]});
-          Object.assign(ex,norm);save();return send(res,200,{product:ex,updated:true})}
-        const prod={id:uid(),...norm};db.products.push(prod);save();return send(res,201,{product:prod,updated:false});
+          Object.assign(ex,norm);save();const sb=await sbUpsert([ex]);return send(res,sb.ok||sb.skipped?200:502,{product:ex,updated:true,persisted:!!sb.ok,...(sb.error?{error:'Imported locally but Supabase failed: '+sb.error}:{})})}
+        const prod={id:'vendoor-'+norm.vendoorId,...norm};db.products.push(prod);save();const sb=await sbUpsert([prod]);return send(res,sb.ok||sb.skipped?201:502,{product:prod,updated:false,persisted:!!sb.ok,...(sb.error?{error:'Imported locally but Supabase failed: '+sb.error}:{})});
         }catch(e){return send(res,502,{error:String(e.message||e)})}}
       if(p==='/api/admin/import-vendoor'&&req.method==='POST'){try{const list=await vendoorImport();
         return send(res,200,{ok:true,count:Array.isArray(list)?list.length:0,note:'Fetched from Vendoor. Map/activate items in Products.',sample:Array.isArray(list)?list.slice(0,3):list})}
         catch(e){return send(res,502,{error:String(e.message||e)})}}
       if(p==='/api/admin/delete-product'&&req.method==='POST'){const b=await body(req);
         const i=db.products.findIndex(x=>x.id===b.id);if(i<0)return send(res,404,{error:'Product not found'});
-        const[removed]=db.products.splice(i,1);save();return send(res,200,{ok:true,removed:removed.name})}
+        const[removed]=db.products.splice(i,1);save();const sb=await sbDelete(removed.id);return send(res,sb.ok||sb.skipped?200:502,{ok:true,removed:removed.name,...(sb.error?{error:'Deleted locally but Supabase failed: '+sb.error}:{})})}
       if(p==='/api/admin/image-proxy'&&req.method==='GET'){try{
         const target=new URL(u.searchParams.get('url')||'');
         if(!/(^|\.)ven-door\.com$/.test(target.hostname))return send(res,400,{error:'Only Vendoor images can be proxied'});
