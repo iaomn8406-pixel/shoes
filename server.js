@@ -7,10 +7,10 @@ const ROOT=__dirname,PORT=process.env.PORT||3000;let DBF=path.join(ROOT,'data','
 const SEED=require('./seed.js');let INDEX_HTML='';try{INDEX_HTML=require('./index-html.js')}catch(e){}
 if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t)&&fs.existsSync(DBF))fs.copyFileSync(DBF,t);if(fs.existsSync(t))DBF=t}catch(e){}}
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.md':'text/plain; charset=utf-8'};
-function seedDb(){return{admin:{email:process.env.ADMIN_EMAIL||'',passwordHash:process.env.ADMIN_PASSWORD_HASH||''},products:JSON.parse(JSON.stringify(SEED.products)),users:[],orders:[],carts:[],events:[],outbox:[],messages:[],newsletter:[],shipping:SEED.shipping,defaultShipping:SEED.defaultShipping,freeShippingOver:SEED.freeShippingOver}}
+function seedDb(){return{admin:{email:process.env.ADMIN_EMAIL||'',passwordHash:process.env.ADMIN_PASSWORD_HASH||''},products:JSON.parse(JSON.stringify(SEED.products)),users:[],orders:[],carts:[],events:[],outbox:[],messages:[],newsletter:[],shipping:SEED.shipping,defaultShipping:SEED.defaultShipping,freeShippingOver:SEED.freeShippingOver,freeShippingEnabled:!!SEED.freeShippingEnabled}}
 let db;try{db=JSON.parse(fs.readFileSync(DBF,'utf8'));if(!db.products||!db.products.length)throw new Error('empty')}catch(e){db=seedDb()}
 for(const k of['users','orders','carts','events','outbox','messages','newsletter'])if(!Array.isArray(db[k]))db[k]=[];
-if(!db.shipping)db.shipping=SEED.shipping;if(db.freeShippingOver==null)db.freeShippingOver=SEED.freeShippingOver;
+if(!db.shipping)db.shipping=SEED.shipping;if(db.freeShippingOver==null)db.freeShippingOver=SEED.freeShippingOver;if(db.freeShippingEnabled==null)db.freeShippingEnabled=false;
 const save=()=>{try{fs.mkdirSync(path.dirname(DBF),{recursive:true});const t=DBF+'.tmp';fs.writeFileSync(t,JSON.stringify(db,null,2));fs.renameSync(t,DBF)}catch(e){console.error('save failed (set Supabase env for persistence)',e.message)}};
 // Prompt theme per colourway name: fill missing/invalid themes (e.g. admin or
 // Supabase rows created without one) so no colourway falls back to a wrong
@@ -24,7 +24,7 @@ async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.
  if(!pr.ok)return null;const rows=await pr.json();if(!rows.length)return null;
  const products=withThemes(rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[]})));
  let shipping=db.shipping;if(sr.ok){const srows=await sr.json();if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}
- return{products,shipping,freeOver:db.freeShippingOver,source:'supabase'}}catch(e){return null}}
+ return{products,shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'supabase'}}catch(e){return null}}
 const uid=()=>crypto.randomBytes(8).toString('hex');
 const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
 const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
@@ -114,8 +114,8 @@ async function handler(req,res){
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
     if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
-    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:withThemes(db.products.filter(x=>x.active)),shipping:db.shipping,freeOver:db.freeShippingOver,source:'seed'})}
-    if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver});
+    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:withThemes(db.products.filter(x=>x.active)),shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'seed'})}
+    if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled});
     // tracking (customer journey)
     if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
     // cart sync -> abandoned carts
@@ -154,7 +154,7 @@ async function handler(req,res){
         if((prod.stock??999)<qty)return send(res,409,{error:`${prod.name} out of stock`});
         items.push({productId:prod.id,vendoorId:prod.vendoorId||null,name:prod.name,colour:col.name,size:+it.size,qty,price:prod.price});subtotal+=prod.price*qty;}
       const shipRow=db.shipping.find(x=>x.governorate===c.governorate);
-      const shipping=subtotal>=db.freeShippingOver?0:(shipRow&&shipRow.cost>0?shipRow.cost:db.defaultShipping); // Vendoor live shipping_cost where set (Cairo 45, Beheira 50); 0 in Vendoor = editable default base
+      const shipping=(db.freeShippingEnabled&&subtotal>=db.freeShippingOver)?0:(shipRow&&shipRow.cost>0?shipRow.cost:db.defaultShipping); // Vendoor live shipping_cost where set (Cairo 45, Beheira 50); 0 in Vendoor = editable default base
       const order={id:uid(),code:'SNK-'+crypto.randomBytes(3).toString('hex').toUpperCase(),idempotencyKey:idem||uid(),userId:me.id,
         customer:{name:String(c.name).slice(0,80),phone:c.phone,phone2:c.phone2||'',email:me.email,governorate:c.governorate,area:c.area||'',address:String(c.address).slice(0,300),notes:c.notes||''},
         items,subtotal,shipping,total:subtotal+shipping,status:'new',vendoor:{forwarded:false},createdAt:new Date().toISOString(),history:[{status:'new',at:new Date().toISOString()}]};
@@ -218,8 +218,8 @@ async function handler(req,res){
         c.reminded=true;save();return send(res,200,{ok:true})}
       if(p==='/api/admin/events')return send(res,200,{events:[...db.events].reverse().slice(0,300)});
       if(p==='/api/admin/shipping'&&req.method==='POST'){const b=await body(req);
-        if(Array.isArray(b.shipping))db.shipping=b.shipping;if(b.freeShippingOver!=null)db.freeShippingOver=+b.freeShippingOver;if(b.defaultShipping!=null)db.defaultShipping=+b.defaultShipping;
-        save();return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver})}
+        if(Array.isArray(b.shipping))db.shipping=b.shipping;if(b.freeShippingOver!=null)db.freeShippingOver=Math.max(0,+b.freeShippingOver||0);if(b.freeShippingEnabled!=null)db.freeShippingEnabled=!!b.freeShippingEnabled;if(b.defaultShipping!=null)db.defaultShipping=+b.defaultShipping;
+        save();return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled})}
       if(p==='/api/admin/outbox')return send(res,200,{outbox:[...db.outbox].reverse().slice(0,100)});
       if(p==='/api/admin/messages')return send(res,200,{messages:[...db.messages].reverse()});
     }
