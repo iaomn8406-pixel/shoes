@@ -110,6 +110,34 @@ async function supabaseCatalog(){const m=await mergedProducts();
    if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}catch{}}
  return{products:withThemes(m.products.filter(x=>x.active)),shipping,freeOver:db.freeShippingOver,
   freeShippingEnabled:!!db.freeShippingEnabled,source:m.persistence,persistenceError:m.error||''}}
+
+// Orders persist to Supabase too (serverless /tmp JSON loses them between
+// instances, which also broke Re-forward). Full order kept in items jsonb
+// as {_order:...} alongside line items; status 'new' maps to DB 'pending'.
+async function sbOrderUpsert(o){if(!sbOn())return{ok:false,skipped:true};
+ try{await sbFetch('orders?on_conflict=code',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
+  body:JSON.stringify([{code:o.code,customer_name:o.customer.name,customer_email:o.customer.email||null,
+   customer_phone:o.customer.phone,governorate:o.customer.governorate,area:o.customer.area||'',address:o.customer.address,
+   items:[...o.items,{_order:{id:o.id,userId:o.userId,customer:o.customer,vendoor:o.vendoor,history:o.history,createdAt:o.createdAt}}],
+   subtotal:o.subtotal,shipping_cost:o.shipping,total:o.total,
+   status:o.status==='new'?'pending':o.status,
+   vendoor_status:o.vendoor&&o.vendoor.forwarded?'sent':'pending',
+   vendoor_order_id:o.vendoor&&o.vendoor.ref?String(o.vendoor.ref):null,
+   idempotency_key:o.idempotencyKey||null,updated_at:new Date().toISOString()}])});
+  return{ok:true}}catch(e){return{ok:false,error:String(e.message||e)}}}
+async function sbOrders(){if(!sbOn())return[];
+ try{const rows=await sbFetch('orders?select=*&order=created_at.desc&limit=200');
+  return rows.map(r=>{const meta=((r.items||[]).find(i=>i&&i._order)||{})._order||{};
+   return{id:meta.id||r.code,code:r.code,userId:meta.userId||null,
+    customer:meta.customer||{name:r.customer_name,email:r.customer_email,phone:r.customer_phone,governorate:r.governorate,area:r.area,address:r.address},
+    items:(r.items||[]).filter(i=>i&&!i._order),subtotal:+r.subtotal,shipping:+r.shipping_cost,total:+r.total,
+    status:r.status==='pending'?'new':r.status,
+    vendoor:meta.vendoor||{forwarded:r.vendoor_status==='sent',ref:r.vendoor_order_id,reason:r.vendoor_status==='sent'?'':'not sent'},
+    history:meta.history||[],createdAt:meta.createdAt||r.created_at,idempotencyKey:r.idempotency_key}})}
+ catch(e){return[]}}
+async function mergedOrders(){const sb=await sbOrders();const out=[...db.orders];
+ for(const o of sb)if(!out.some(x=>x.code===o.code))out.push(o);
+ out.sort((a,b)=>String(b.createdAt).localeCompare(String(a.createdAt)));return out}
 const uid=()=>crypto.randomBytes(8).toString('hex');
 const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
 const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
@@ -167,6 +195,7 @@ const vMissingMsg=()=>{const m=vEnvStatus().missing;
 let vendoorToken=vTokenEnv()||null;
 const VB=()=>(envGet('VENDOOR_BASE_URL','VEN_DOOR_BASE_URL')||'https://aff.ven-door.com').replace(/\/$/,'');
 const vConfigured=()=>!!(vTokenEnv()||(vEmail()&&vPassword()));
+const vDryRun=()=>envGet('VENDOOR_DRY_RUN')==='1';
 async function vendoorLogin(){
   if(vendoorToken)return vendoorToken;
   if(!vEmail()||!vPassword())return null;
@@ -188,7 +217,7 @@ async function vendoorLocations(){ // public endpoint: governorates + cities + l
 }
 async function vendoorForward(order){
   try{
-    if(envGet('VENDOOR_DRY_RUN')==='1')return{forwarded:false,reason:'dry-run'};
+    if(vDryRun())return{forwarded:false,reason:'dry-run: VENDOOR_DRY_RUN=1 in Vercel — set it to 0 and Redeploy, then Re-forward'};
     if(!vConfigured())return{forwarded:false,reason:vMissingMsg()};
     // resolve governorate/city IDs live (names matched, Arabic or English)
     let govId=order.customer.governorateId||'',cityId=order.customer.cityId||'';
@@ -282,7 +311,7 @@ async function handler(req,res){
   if(p.startsWith('/api/')){
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
-    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY,supabaseConfigured:sbOn(),supabaseError:sbError});
+    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorDryRun:vDryRun(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY,supabaseConfigured:sbOn(),supabaseError:sbError});
     if(p==='/api/products'&&req.method==='GET'){return send(res,200,await supabaseCatalog())}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled});
     // tracking (customer journey)
@@ -331,7 +360,7 @@ async function handler(req,res){
       db.orders.push(order);
       const cart=db.carts.find(x=>x.key===me.email);if(cart){cart.items=[];cart.total=0}
       save(); // saved first — email/Vendoor failure can never duplicate or lose the order
-      order.vendoor=await vendoorForward(order);save();
+      order.vendoor=await vendoorForward(order);save();await sbOrderUpsert(order);
       await email(me.email,`Order ${order.code} confirmed — Sneakers`,orderEmailHtml(order,'Thanks! Your order is confirmed'));
       if(process.env.ORDER_EMAIL_TO)await email(process.env.ORDER_EMAIL_TO,`New order ${order.code} — ${money(order.total)}`,orderEmailHtml(order,'New order'));
       return send(res,201,{order});
@@ -356,19 +385,23 @@ async function handler(req,res){
       if(p==='/api/admin/overview')return send(res,200,{orders:db.orders.length,revenue:db.orders.filter(o=>o.status!=='cancelled').reduce((a,o)=>a+o.total,0),
         customers:db.users.length,products:db.products.filter(x=>x.active).length,
         abandoned:db.carts.filter(c=>c.items.length).length,events:db.events.length,
-        recentOrders:[...db.orders].reverse().slice(0,10),vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY});
-      if(p==='/api/admin/orders')return send(res,200,{orders:[...db.orders].reverse()});
+        recentOrders:[...db.orders].reverse().slice(0,10),vendoorConfigured:vConfigured(),vendoorDryRun:vDryRun(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY});
+      if(p==='/api/admin/orders')return send(res,200,{orders:await mergedOrders(),vendoorDryRun:vDryRun()});
       if(p==='/api/admin/order-status'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);
         if(!o)return send(res,404,{error:'Order not found'});
         const allowed=['new','confirmed','preparing','shipped','delivered','cancelled'];
         if(!allowed.includes(b.status))return send(res,400,{error:'Bad status'});
         if(b.status==='cancelled'&&o.status!=='cancelled')o.items.forEach(i=>{const prod=db.products.find(x=>x.id===i.productId);if(prod&&prod.stock!=null)prod.stock+=i.qty});
-        o.status=b.status;o.history.push({status:b.status,at:new Date().toISOString()});save();
+        o.status=b.status;o.history.push({status:b.status,at:new Date().toISOString()});save();await sbOrderUpsert(o);
         const titles={confirmed:'Your order is confirmed',preparing:'Your order is being prepared',shipped:'Your order is on its way',delivered:'Delivered — enjoy your sneakers!',cancelled:'Your order was cancelled'};
         if(titles[b.status])await email(o.customer.email,`Order ${o.code}: ${b.status}`,orderEmailHtml(o,titles[b.status]));
         return send(res,200,{order:o})}
-      if(p==='/api/admin/reforward'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);if(!o)return send(res,404,{error:'Not found'});
-        o.vendoor=await vendoorForward(o);save();return send(res,200,{order:o})}
+      if(p==='/api/admin/reforward'&&req.method==='POST'){const b=await body(req);
+        let o=db.orders.find(x=>x.id===b.id||x.code===b.id);
+        if(!o){o=(await mergedOrders()).find(x=>x.id===b.id||x.code===b.id);if(o)db.orders.push(o)}
+        if(!o)return send(res,404,{error:'Order not found'});
+        if(o.vendoor&&o.vendoor.forwarded)return send(res,200,{order:o,alreadySent:true});
+        o.vendoor=await vendoorForward(o);save();await sbOrderUpsert(o);return send(res,200,{order:o})}
       if(p==='/api/admin/products'&&req.method==='GET'){const m=await mergedProducts();db.products=m.products;return send(res,200,{products:m.products,persistence:m.persistence,persistenceError:m.error||''})}
       if(p==='/api/admin/products'&&req.method==='POST'){const b=await body(req);
         if(b.id){const prod=db.products.find(x=>x.id===b.id);if(!prod)return send(res,404,{error:'Not found'});

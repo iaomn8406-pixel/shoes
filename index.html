@@ -830,14 +830,14 @@ async function adminHome(tab='overview'){
  const B=$('#admBody');
  try{
  if(tab==='overview'){const o=await api('/api/admin/overview');
-   B.innerHTML=`<div class="grid">${[['Orders',o.orders],['Revenue',money(o.revenue)],['Customers',o.customers],['Products',o.products],['Abandoned carts',o.abandoned],['Journey events',o.events],['Vendoor',o.vendoorConfigured?'connected':'env not set'],['Email',o.emailConfigured?'Resend on':'outbox only']].map(([k,v])=>`<div class="card"><div class="sub2">${k}</div><h3>${v}</h3></div>`).join('')}</div>`}
- if(tab==='orders'){const{orders}=await api('/api/admin/orders');
-   B.innerHTML=orders.length?`<table><tr><th>Code</th><th>Customer</th><th>Items</th><th>Total</th><th>Vendoor</th><th>Status</th></tr>
+   B.innerHTML=`<div class="grid">${[['Orders',o.orders],['Revenue',money(o.revenue)],['Customers',o.customers],['Products',o.products],['Abandoned carts',o.abandoned],['Journey events',o.events],['Vendoor',o.vendoorDryRun?'DRY-RUN ON — orders NOT sent':(o.vendoorConfigured?'connected':'env not set')],['Email',o.emailConfigured?'Resend on':'outbox only']].map(([k,v])=>`<div class="card"><div class="sub2">${k}</div><h3>${v}</h3></div>`).join('')}</div>`}
+ if(tab==='orders'){const{orders,vendoorDryRun}=await api('/api/admin/orders');
+   B.innerHTML=(vendoorDryRun?'<p class="err">⚠️ VENDOOR_DRY_RUN=1 in Vercel: orders are NOT sent to Vendoor. Set VENDOOR_DRY_RUN=0, Redeploy, then press Re-forward on the order.</p>':'')+(orders.length?`<table><tr><th>Code</th><th>Customer</th><th>Items</th><th>Total</th><th>Vendoor</th><th>Status</th></tr>
    ${orders.map(o=>`<tr><td><b>${o.code}</b><br>${new Date(o.createdAt).toLocaleString()}</td>
    <td>${o.customer.name}<br>${o.customer.phone}<br>${o.customer.governorate} — ${o.customer.address}</td>
    <td>${o.items.map(i=>`${i.name} ${i.colour} ${i.size} ×${i.qty}`).join('<br>')}</td><td>${money(o.total)}</td>
    <td>${o.vendoor?.forwarded?'✅ '+ (o.vendoor.ref||'sent'):'⚠️ '+(o.vendoor?.reason||'not sent')}<br><button class="btn ghost" onclick="reforward('${o.id}')">Re-forward</button></td>
-   <td><select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`).join('')}</table>`:'No orders yet.'}
+   <td><select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`).join('')}</table>`:'No orders yet.')}
  if(tab==='products'){const{products}=await api('/api/admin/products');
    B.innerHTML=`<p class="sub2"><b>To add a new product:</b> use <b>Import from Vendoor</b> below — paste the product link/ID or type its name and Search. Editing fields below only changes products already in the store.</p>`+`<div class="card" style="margin-bottom:14px"><h3>Import from Vendoor</h3>
      <p class="sub2">Paste a Vendoor product link or ID (e.g. https://aff.ven-door.com/product/6453) <b>or</b> type part of the product name, then Search. Pick a result and press Import — name, price, sizes, colours and photo come from Vendoor automatically, the photo background is removed, and it appears in the hero selector exactly like the other products. Set your selling price and an optional before-discount price first. If search says Vendoor is not connected, add VENDOOR_EMAIL + VENDOOR_PASSWORD in Vercel Environment Variables and Redeploy.</p>
