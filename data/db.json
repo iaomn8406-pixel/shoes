@@ -226,6 +226,70 @@
       "total": 0,
       "updatedAt": "2026-12-21T20:23:36.023Z",
       "reminded": false
+    },
+    {
+      "key": "uqyqz8uvyzm",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:23.409Z",
+      "reminded": false
+    },
+    {
+      "key": "2298vsb13ye",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:28.621Z",
+      "reminded": false
+    },
+    {
+      "key": "oqqvn4nm3rj",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:34.637Z",
+      "reminded": false
+    },
+    {
+      "key": "6oz04w0oxxn",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:43.021Z",
+      "reminded": false
+    },
+    {
+      "key": "7tgdsjax8xx",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:48.230Z",
+      "reminded": false
+    },
+    {
+      "key": "l46v8y8ok4",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:15:53.718Z",
+      "reminded": false
+    },
+    {
+      "key": "ehspzy6fhp",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:16:10.110Z",
+      "reminded": false
+    },
+    {
+      "key": "k62wnujk35",
+      "email": null,
+      "items": [],
+      "total": 0,
+      "updatedAt": "2026-12-21T21:16:26.667Z",
+      "reminded": false
     }
   ],
   "events": [
@@ -260,6 +324,86 @@
       "email": null,
       "session": "oo7bzs6lbpc",
       "at": "2026-12-21T20:23:36.072Z"
+    },
+    {
+      "id": "32f4488090125f40",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "uqyqz8uvyzm",
+      "at": "2026-12-21T21:15:23.510Z"
+    },
+    {
+      "id": "870c15d3b51223e8",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "2298vsb13ye",
+      "at": "2026-12-21T21:15:28.696Z"
+    },
+    {
+      "id": "4d24503eea538ae1",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "oqqvn4nm3rj",
+      "at": "2026-12-21T21:15:34.715Z"
+    },
+    {
+      "id": "85f0dc2157bc4e09",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "6oz04w0oxxn",
+      "at": "2026-12-21T21:15:43.103Z"
+    },
+    {
+      "id": "b1421b0996fbb63c",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "7tgdsjax8xx",
+      "at": "2026-12-21T21:15:48.311Z"
+    },
+    {
+      "id": "6a17686a50b2bc51",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "l46v8y8ok4",
+      "at": "2026-12-21T21:15:53.807Z"
+    },
+    {
+      "id": "9d8f7ed85908f233",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "ehspzy6fhp",
+      "at": "2026-12-21T21:16:04.320Z"
+    },
+    {
+      "id": "8c21e32f7c4deeb5",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "ehspzy6fhp",
+      "at": "2026-12-21T21:16:10.192Z"
+    },
+    {
+      "id": "345601f2797821ad",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "k62wnujk35",
+      "at": "2026-12-21T21:16:20.937Z"
+    },
+    {
+      "id": "487347c224ee5d09",
+      "type": "visit",
+      "productId": null,
+      "email": null,
+      "session": "k62wnujk35",
+      "at": "2026-12-21T21:16:26.759Z"
     }
   ],
   "outbox": [],
@@ -430,5 +574,6 @@
     }
   ],
   "defaultShipping": 80,
-  "freeShippingOver": 1500
+  "freeShippingOver": 1500,
+  "freeShippingEnabled": false
 }
