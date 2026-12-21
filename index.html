@@ -697,7 +697,7 @@ function openShop(){openOv(`<h2>Shop all sneakers</h2><p class="sub2">Cash on de
 function stepsHtml(active){const labels=['Bag','Checkout','Done'];
  return `<div class="steps" aria-label="Step ${active} of 3">${labels.map((l,k)=>`${k?`<div class="stepbar ${k<active?'done':''}"></div>`:''}<div class="step ${k+1===active?'on':k+1<active?'done':''}"><i>${k+1<active?'✓':k+1}</i><span>${l}</span></div>`).join('')}</div>`}
 function cartCount(){return cart.reduce((a,i)=>a+i.qty,0)}
-function shipFor(sub,gov){if(FREE_ENABLED&&sub>=FREE_OVER)return 0;const row=SHIPPING.find(s=>s.governorate===gov);return row&&row.cost>0?row.cost:80}
+function shipFor(sub,gov){if(FREE_ENABLED&&sub>=FREE_OVER)return 0;const row=SHIPPING.find(s=>s.governorate===gov);if(row&&row.cost>0)return row.cost;const g=(typeof LOCATIONS!=='undefined'?LOCATIONS:[]).find(x=>x.name===gov);return g&&g.shipping_cost>0?g.shipping_cost:80}
 function shipProgHtml(){if(!FREE_ENABLED)return '';const t=cartTotal(),free=t>=FREE_OVER;
  return `<div class="shipprog"><div class="spt" id="spText">${free?'You unlocked <b>free shipping</b>':`Add <b>${money(FREE_OVER-t)}</b> more for free shipping`}</div><div class="spbar"><i id="spFill" style="width:${Math.min(100,t/FREE_OVER*100)}%"></i></div></div>`}
 function summaryHtml(shipLabel,shipVal,total,note){return `<div class="summary">
@@ -754,16 +754,26 @@ function updateCoTotals(){const sel=$('#govSel');if(!sel)return;
  $('#sumShip').innerHTML=ship===0?'<span class="free">FREE</span>':money(ship);
  $('#sumTotal').textContent=money(sub+ship);
  const btn=$('#coBtn');if(btn&&!btn.disabled)btn.textContent=`Place order · ${money(sub+ship)} — cash on delivery`}
+
+let LOCATIONS=[];
+async function loadLocations(){if(LOCATIONS.length)return fillCities();try{const r=await api('/api/locations');LOCATIONS=r.governorates||[]}catch{LOCATIONS=[]}
+ fillCities();updateCoTotals()}
+function fillCities(){const sel=$('#govSel'),cs=$('#citySel');if(!sel||!cs)return;const gid0=sel.selectedOptions[0]?.dataset.id;const g=LOCATIONS.find(x=>String(x.id)===String(gid0))||LOCATIONS.find(x=>x.name===sel.value);
+ const gid=$('#govId');if(gid)gid.value=g?g.id:'';
+ cs.innerHTML=g?g.cities.map(c=>`<option value="${c.name}" data-id="${c.id}">${c.name}</option>`).join(''):'<option value="">اختر المدينة…</option>';
+ const cid=$('#cityId');if(cid)cid.value=cs.selectedOptions[0]?.dataset.id||'';
+ cs.onchange=()=>{const cid2=$('#cityId');if(cid2)cid2.value=cs.selectedOptions[0]?.dataset.id||''}}
+
 function openCheckout(anim='fwd'){if(!cart.length)return openCart(anim);
  if(!user)return openAccount('Sign in or create an account to complete your order.');
- const govs=SHIPPING.map(s=>`<option value="${s.governorate}">${s.governorate} — shipping ${money(s.cost>0?s.cost:80)}</option>`).join('');
+ const govs=SHIPPING.filter(s=>s.cost>0).map(s=>`<option value="${s.governorate}" data-id="${s.vendoorId||''}">${s.governorate} — shipping ${money(s.cost)}</option>`).join('');loadLocations();
  openOv(`<div class="ovhead"><div><h2>Checkout</h2><p class="sub2">Cash on delivery · ordering as ${user.email}</p></div>${stepsHtml(2)}</div>
  <div class="coGrid">
  <form id="coForm"><div class="row"><div><label>Full name</label><input name="name" required value="${user.name||''}" autocomplete="name"></div>
  <div><label>Mobile (01xxxxxxxxx)</label><input name="phone" required pattern="01[0-9]{9}" value="${user.phone||''}" autocomplete="tel" inputmode="numeric"></div></div>
  <div class="row"><div><label>Second phone (different)</label><input name="phone2" pattern="01[0-9]{9}" inputmode="numeric"></div>
- <div><label>Governorate</label><select name="governorate" id="govSel" required onchange="updateCoTotals()">${govs}</select></div></div>
- <div class="row"><div><label>City / area</label><input name="area"></div>
+ <div><label>المحافظة · Governorate</label><select name="governorate" id="govSel" required onchange="fillCities();updateCoTotals()">${govs}</select></div></div>
+ <div class="row"><div><label>المدينة · City</label><select name="area" id="citySel" required><option value="">اختر المدينة…</option></select><input type="hidden" name="governorateId" id="govId"><input type="hidden" name="cityId" id="cityId"></div>
  <div><label>Address</label><input name="address" required autocomplete="street-address"></div></div>
  <label>Notes</label><textarea name="notes" rows="2"></textarea>
  <div class="err" id="coErr"></div>
@@ -836,12 +846,16 @@ async function adminHome(tab='overview'){
  if(tab==='overview'){const o=await api('/api/admin/overview');
    B.innerHTML=`<div class="grid">${[['Orders',o.orders],['Revenue',money(o.revenue)],['Customers',o.customers],['Products',o.products],['Abandoned carts',o.abandoned],['Journey events',o.events],['Vendoor',o.vendoorDryRun?'DRY-RUN ON — orders NOT sent':(o.vendoorConfigured?'connected':'env not set')],['Email',o.emailConfigured?'Resend on':'outbox only']].map(([k,v])=>`<div class="card"><div class="sub2">${k}</div><h3>${v}</h3></div>`).join('')}</div>`}
  if(tab==='orders'){const{orders,vendoorDryRun}=await api('/api/admin/orders');
-   B.innerHTML=(vendoorDryRun?'<p class="err">⚠️ VENDOOR_DRY_RUN=1 in Vercel: orders are NOT sent to Vendoor. Set VENDOOR_DRY_RUN=0, Redeploy, then press Re-forward on the order.</p>':'')+(orders.length?`<table><tr><th>Code</th><th>Customer</th><th>Items</th><th>Total</th><th>Vendoor</th><th>Status</th></tr>
-   ${orders.map(o=>`<tr><td><b>${o.code}</b><br>${new Date(o.createdAt).toLocaleString()}</td>
-   <td>${o.customer.name}<br>${o.customer.phone}<br>${o.customer.governorate} — ${o.customer.address}</td>
-   <td>${o.items.map(i=>`${i.name} ${i.colour} ${i.size} ×${i.qty}`).join('<br>')}</td><td>${money(o.total)}</td>
-   <td>${o.vendoor?.forwarded?'✅ '+ (o.vendoor.ref||'sent'):'⚠️ '+(o.vendoor?.reason||'not sent')}<br><button class="btn ghost" onclick="reforward('${o.id}')">Re-forward</button></td>
-   <td><select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`).join('')}</table>`:'No orders yet.')}
+   B.innerHTML=(vendoorDryRun?'<p class="err">⚠️ VENDOOR_DRY_RUN=1 in Vercel: orders are NOT sent to Vendoor. Set VENDOOR_DRY_RUN=0, Redeploy, then press Re-forward on the order.</p>':'')+(orders.length?orders.map(o=>`<div class="card" style="margin-bottom:12px;text-align:left">
+   <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b>${o.code}</b><span class="sub2">${new Date(o.createdAt).toLocaleString()}</span>
+   <select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></div>
+   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px">
+   <div><div class="sub2">Customer</div><b>${o.customer.name}</b><br>${o.customer.phone}${o.customer.phone2?'<br>'+o.customer.phone2:''}</div>
+   <div><div class="sub2">Address</div>${o.customer.governorate}${o.customer.area?' — '+o.customer.area:''}<br>${o.customer.address}</div>
+   <div><div class="sub2">Items</div>${o.items.map(i=>`${i.name} · ${i.colour} · size ${i.size} ×${i.qty}`).join('<br>')}</div>
+   <div><div class="sub2">Total (COD)</div><b>${money(o.total)}</b><br><span class="sub2">incl. shipping ${money(o.shipping)}</span></div>
+   <div><div class="sub2">Vendoor</div>${o.vendoor?.forwarded?'✅ Sent'+(o.vendoor.ref?' · ref '+o.vendoor.ref:''):'⚠️ '+(o.vendoor?.reason||'not sent')}${o.vendoor?.forwarded?'':`<br><button class="btn ghost" style="margin-top:6px" onclick="reforward('${o.id}')">Re-forward to Vendoor</button>`}</div>
+   </div></div>`).join(''):'No orders yet.')}
  if(tab==='products'){const{products}=await api('/api/admin/products');
    B.innerHTML=`<p class="sub2"><b>To add a new product:</b> use <b>Import from Vendoor</b> below — paste the product link/ID or type its name and Search. Editing fields below only changes products already in the store.</p>`+`<div class="card" style="margin-bottom:14px"><h3>Import from Vendoor</h3>
      <p class="sub2">Paste a Vendoor product link or ID (e.g. https://aff.ven-door.com/product/6453) <b>or</b> type part of the product name, then Search. Pick a result and press Import — name, price, sizes, colours and photo come from Vendoor automatically, the photo background is removed, and it appears in the hero selector exactly like the other products. Set your selling price and an optional before-discount price first. If search says Vendoor is not connected, add VENDOOR_EMAIL + VENDOOR_PASSWORD in Vercel Environment Variables and Redeploy.</p>

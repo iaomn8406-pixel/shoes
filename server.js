@@ -245,6 +245,27 @@ async function vendoorLocations(){ // public endpoint: governorates + cities + l
   const r=await fetch(VB()+'/api/easy/orders/cities',{headers:{Accept:'application/json',lang:'ar'}});
   const j=await r.json().catch(()=>({}));return j.data||j;
 }
+
+// --- Vendoor location matching: Vendoor returns Arabic names only (name_en null),
+// checkout historically sent English ("Cairo") -> no match, order never forwarded.
+const GOV_ALIASES={cairo:'القاهرة',giza:'الجيزة',alexandria:'الأسكندرية',dakahlia:'الدقهلية','red sea':'البحر الأحمر',beheira:'البحيرة',fayoum:'الفيوم',faiyum:'الفيوم',gharbia:'الغربية',ismailia:'الإسماعيلية',menofia:'المنوفية',monufia:'المنوفية',minya:'المنيا',qalyubia:'القليوبية',suez:'السويس',aswan:'أسوان',asyut:'أسيوط','beni suef':'بني سويف','port said':'بور سعيد',damietta:'دمياط',sharqia:'الشرقية','south sinai':'جنوب سيناء','kafr el sheikh':'كفر الشيخ',matrouh:'مطروح',luxor:'الأقصر',qena:'قنا','north sinai':'شمال سيناء','north coast':'الساحل الشمالي',sahel:'الساحل الشمالي'};
+const CITY_ALIASES={mansoura:'المنصورة',tanta:'طنطا',zagazig:'الزقازيق',banha:'بنها',damanhour:'دمنهور','kafr el dawar':'كفر الدوار','nasr city':'مدينة نصر',maadi:'المعادى','new cairo':'القاهرة الجديدة',heliopolis:'مصر الجديدة',shubra:'شبرا',dokki:'الدقي','6th of october':'6 أكتوبر',october:'6 أكتوبر',zamalek:'الزمالك',ismailia:'الإسماعيلية',suez:'السويس','port said':'بور سعيد',damietta:'دمياط',luxor:'الأقصر',aswan:'أسوان',asyut:'أسيوط',minya:'المنيا',sohag:'سوهاج',qena:'قنا',fayoum:'الفيوم','beni suef':'بني سويف',shibin:'شبين الكوم','kafr el sheikh':'كفر الشيخ',arish:'العريش',hurghada:'الغردقة','sharm el sheikh':'شرم الشيخ'};
+function normLoc(s){return String(s||'').trim().toLowerCase().replace(/[\u064B-\u0652]/g,'').replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/\s+/g,' ')}
+function locMatch(a,b){const x=normLoc(a),y=normLoc(b);return !!x&&!!y&&(x===y||x.includes(y)||y.includes(x))}
+function resolveVendoorLocation(govs,govInput,areaInput,govIdIn,cityIdIn){
+  govs=(govs||[]).filter(g=>g&&g.id);
+  const govAr=GOV_ALIASES[normLoc(govInput)]||govInput;
+  const areaAr=CITY_ALIASES[normLoc(areaInput)]||areaInput;
+  let g=govs.find(x=>String(x.id)===String(govIdIn))||govs.find(x=>locMatch(x.name,govAr)||locMatch(x.name_en,govInput));
+  // City typed in another governorate (e.g. Cairo + mansoura) -> correct governorate wins
+  if(areaAr){for(const gg of govs){const c=(gg.city||[]).find(x=>normLoc(x.name)===normLoc(areaAr)||normLoc(x.name_en)===normLoc(areaInput));if(c)return{gov:gg,city:c}}}
+  if(!g)return null;
+  const cities=g.city||[];
+  const c=cities.find(x=>String(x.id)===String(cityIdIn))||cities.find(x=>locMatch(x.name,areaAr)||locMatch(x.name_en,areaInput))||cities[0];
+  return c?{gov:g,city:c}:null;
+}
+let locCache={at:0,data:null};
+
 async function vendoorForward(order){
   try{
     if(vDryRun())return{forwarded:false,reason:'dry-run: VENDOOR_DRY_RUN=1 in Vercel — set it to 0 and Redeploy, then Re-forward'};
@@ -252,11 +273,8 @@ async function vendoorForward(order){
     // resolve governorate/city IDs live (names matched, Arabic or English)
     let govId=order.customer.governorateId||'',cityId=order.customer.cityId||'';
     try{const loc=await vendoorLocations();const govs=Array.isArray(loc)?loc:(loc.governorates||loc.cities||[]);
-      const g=govs.find(x=>[x.name,x.name_en].includes(order.customer.governorate));
-      if(g){govId=g.id;const cities=g.city||[];
-        const area=String(order.customer.area||'').trim();
-        const c=cities.find(x=>[x.name,x.name_en].includes(area))||cities.find(x=>area&&String(x.name).includes(area))||cities[0];
-        if(c)cityId=c.id;}}catch{}
+      const hit=resolveVendoorLocation(govs,order.customer.governorate,order.customer.area,govId,cityId);
+      if(hit){govId=hit.gov.id;cityId=hit.city.id;order.customer.governorate=hit.gov.name;order.customer.area=hit.city.name;order.customer.governorateId=govId;order.customer.cityId=cityId;}}catch(e){return{forwarded:false,reason:'Vendoor locations: '+(e.message||e)}}
     if(!govId||!cityId)return{forwarded:false,reason:'Vendoor governorate/city not matched for "'+order.customer.governorate+'" / "'+(order.customer.area||'')+'"'};
     const payload={name:order.customer.name,phone:order.customer.phone,another_phone:order.customer.phone2||order.customer.phone,
       governorate:govId,city:cityId,address:[order.customer.address,order.customer.area].filter(Boolean).join(' — '),
@@ -351,6 +369,7 @@ async function handler(req,res){
     const isAdmin=!!(s&&s.admin);
     if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorDryRun:vDryRun(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY,supabaseConfigured:sbOn(),supabaseError:sbError});
     if(p==='/api/products'&&req.method==='GET'){return send(res,200,await supabaseCatalog())}
+    if(p==='/api/locations'&&req.method==='GET'){try{if(!locCache.data||Date.now()-locCache.at>3600000){const loc=await vendoorLocations();const govs=Array.isArray(loc)?loc:(loc.governorates||[]);locCache={at:Date.now(),data:govs.map(g=>({id:g.id,name:g.name,shipping_cost:g.shipping_cost||0,cities:(g.city||[]).map(c=>({id:c.id,name:c.name}))}))}}return send(res,200,{governorates:locCache.data})}catch(e){return send(res,502,{error:'locations unavailable',governorates:[]})}}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled});
     // tracking (customer journey)
     if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
@@ -392,10 +411,10 @@ async function handler(req,res){
         const qty=Math.min(10,Math.max(1,+it.qty||1));
         if((prod.stock??999)<qty)return send(res,409,{error:`${prod.name} out of stock`});
         items.push({productId:prod.id,vendoorId:prod.vendoorId||null,name:prod.name,colour:col.name,colourAr:col.colourAr||COLOUR_AR_REV[col.name]||col.name,size:+it.size,qty,price:prod.price});subtotal+=prod.price*qty;}
-      const shipRow=db.shipping.find(x=>x.governorate===c.governorate);
+      const shipRow=db.shipping.find(x=>locMatch(x.governorate,c.governorate)||locMatch(x.governorate,GOV_ALIASES[normLoc(c.governorate)]||''));
       const shipping=(db.freeShippingEnabled&&subtotal>=db.freeShippingOver)?0:(shipRow&&shipRow.cost>0?shipRow.cost:db.defaultShipping); // Vendoor live shipping_cost where set (Cairo 45, Beheira 50); 0 in Vendoor = editable default base
       const order={id:uid(),code:'SNK-'+crypto.randomBytes(3).toString('hex').toUpperCase(),idempotencyKey:idem||uid(),userId:me.id,
-        customer:{name:String(c.name).slice(0,80),phone:c.phone,phone2:c.phone2||'',email:me.email,governorate:c.governorate,area:c.area||'',address:String(c.address).slice(0,300),notes:c.notes||''},
+        customer:{name:String(c.name).slice(0,80),phone:c.phone,phone2:c.phone2||'',email:me.email,governorate:c.governorate,governorateId:c.governorateId||'',cityId:c.cityId||'',area:c.area||'',address:String(c.address).slice(0,300),notes:c.notes||''},
         items,subtotal,shipping,total:subtotal+shipping,status:'new',vendoor:{forwarded:false},createdAt:new Date().toISOString(),history:[{status:'new',at:new Date().toISOString()}]};
       items.forEach(i=>{const prod=db.products.find(x=>x.id===i.productId);if(prod.stock!=null)prod.stock-=i.qty});
       db.orders.push(order);
