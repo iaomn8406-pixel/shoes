@@ -279,21 +279,17 @@ async function vendoorForward(order){
       const hit=resolveVendoorLocation(govs,order.customer.governorate,order.customer.area,govId,cityId);
       if(hit){govId=hit.gov.id;cityId=hit.city.id;order.customer.governorate=hit.gov.name;order.customer.area=hit.city.name;order.customer.governorateId=govId;order.customer.cityId=cityId;}}catch(e){return{forwarded:false,reason:'Vendoor locations: '+(e.message||e)}}
     if(!govId||!cityId)return{forwarded:false,reason:'Vendoor governorate/city not matched for "'+order.customer.governorate+'" / "'+(order.customer.area||'')+'"'};
-    // Resolve exact Vendoor variant (colour key spelling + size) per item;
-    // wrong spelling makes Vendoor PHP fail with: Attempt to read property "code" on null
-    const normAr=x=>String(x||'').trim().replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي');
+    // Resolve exact Vendoor variant per item and send Vendoor's own exact
+    // colour key + size string (wrong spelling = PHP "code" on null).
     const vProducts=[];
     for(const i of order.items){
       if(!i.vendoorId)return{forwarded:false,reason:'Product not linked to Vendoor: '+i.name};
-      let colour=i.colourAr||COLOUR_AR_REV[i.colour]||i.colour;
-      try{const raw=await vendoorDetail(i.vendoorId);const vars=(raw.variants&&typeof raw.variants==='object')?raw.variants:{};
-        const keys=Object.keys(vars);
-        const key=keys.find(k=>normAr(k)===normAr(colour))||keys.find(k=>normAr(COLOUR_AR[k.trim()]||'')===normAr(i.colour));
-        if(keys.length&&!key)return{forwarded:false,reason:'Vendoor colour not found for '+i.name+': '+i.colour+' (available: '+keys.join(', ')+')'};
-        if(key){colour=key;const sizes=(Array.isArray(vars[key])?vars[key]:[]).map(String);
-          if(sizes.length&&!sizes.includes(String(i.size)))return{forwarded:false,reason:'Vendoor size '+i.size+' not available for '+i.name+' '+key+' (available: '+sizes.join(', ')+')'};}
-      }catch(e){return{forwarded:false,reason:'Vendoor variant check failed for '+i.name+': '+(e.message||e)}}
-      vProducts.push({id:i.vendoorId,quantity:i.qty,price:i.price,attributes:{color:colour,size:String(i.size)}});
+      let raw;try{raw=await vendoorDetail(i.vendoorId)}
+      catch(e){return{forwarded:false,reason:'Vendoor variant check failed for '+i.name+': '+(e.message||e)}}
+      const r=resolveVendoorVariant(raw,i.colour,i.vendoorColour||i.colourAr,i.size);
+      if(!r.ok)return{forwarded:false,reason:i.name+': '+r.reason};
+      i.vendoorColour=r.colour;i.vendoorSize=r.size;
+      vProducts.push({id:i.vendoorId,quantity:i.qty,price:i.price,attributes:{color:r.colour,size:String(r.size)}});
     }
     const payload={name:order.customer.name,phone:order.customer.phone,another_phone:order.customer.phone2||order.customer.phone,
       governorate:govId,city:cityId,address:[order.customer.address,order.customer.area].filter(Boolean).join(' — '),
@@ -338,6 +334,73 @@ async function vendoorSearchByName(q){
   return found.slice(0,12)}
 const COLOUR_AR={'اسود':'Black','أسود':'Black','ابيض':'White','أبيض':'White','رمادي':'Grey','بيج':'Beige','كحلي':'Navy','برجندي':'Burgundy','ازرق':'Blue','أزرق':'Blue','لبني':'Light Blue','احمر':'Red','أحمر':'Red','بينك':'Pink','وردي':'Pink','اخضر':'Green','أخضر':'Green','زيتي':'Olive','برتقالي':'Orange','بنفسجي':'Lavender','موف':'Lavender','بني':'Brown','دهبي':'Gold','فضي':'Grey'};
 const COLOUR_AR_REV={Black:'اسود',White:'ابيض',Grey:'رمادي',Gray:'رمادي',Beige:'بيج',Navy:'كحلي',Burgundy:'برجندي',Blue:'ازرق','Light Blue':'لبني',Red:'احمر',Pink:'بينك',Green:'اخضر',Olive:'زيتي',Brown:'بني','Black-White':'اسود','Black-Grey':'اسود'};
+// --- Exact Vendoor variant mapping -------------------------------------
+// Vendoor variants shape: { "<arabic colour>": ["39","40",...] } but keys
+// vary in spelling (أسود/اسود, جملي vs بيج, رصاصي vs رمادي, compound
+// colours) and sizes may be nested objects. Parse every shape, match with
+// Arabic normalization + synonyms, and always send Vendoor's OWN exact
+// colour key + exact size string back in the order payload.
+const COLOUR_SYNONYMS={Black:['اسود','أسود','black'],White:['ابيض','أبيض','white'],Beige:['بيج','جملي','كافيه','لاتيه','beige','camel'],Grey:['رمادي','رصاصي','جراي','grey','gray'],Navy:['كحلي','نيلي','navy'],Burgundy:['برجندي','نبيتي','عنابي','خمري','burgundy'],Blue:['ازرق','أزرق','blue'],'Light Blue':['لبني','سماوي','ازرق فاتح','light blue'],Olive:['زيتي','اخضر زيتي','olive'],Brown:['بني','brown'],Red:['احمر','أحمر','red'],Pink:['بينك','وردي','pink'],Green:['اخضر','أخضر','green'],Orange:['برتقالي','orange'],Lavender:['موف','بنفسجي','lavender','purple'],Gold:['دهبي','ذهبي','gold']};
+function normColour(x){return String(x||'').trim().toLowerCase().replace(/[\u064B-\u0652\u0640]/g,'').replace(/[إأآ]/g,'ا').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/^(ال)/,'').replace(/[^a-z0-9\u0600-\u06FF]+/g,' ').replace(/\s+/g,' ').trim()}
+function parseVendoorVariants(raw){
+ const out={};const v=raw&&raw.variants;
+ const add=(colour,sizes)=>{colour=String(colour||'').trim();if(!colour)return;
+  const list=[];
+  const push=x=>{if(x==null)return;
+   if(typeof x==='object'){push(x.size??x.name??x.value??x.code??Object.keys(x)[0]);return}
+   const t=String(x).trim();if(t&&!list.includes(t))list.push(t)};
+  if(Array.isArray(sizes))sizes.forEach(push);
+  else if(sizes&&typeof sizes==='object')Object.keys(sizes).forEach(push);
+  else push(sizes);
+  out[colour]=[...new Set([...(out[colour]||[]),...list])]};
+ if(Array.isArray(v))for(const e of v){if(!e||typeof e!=='object')continue;
+   add(e.color||e.colour||e.name||e['اللون'],e.sizes||e.size||e['المقاس']||e.options||e.values)}
+ else if(v&&typeof v==='object')for(const[k,val]of Object.entries(v))add(k,val);
+ return out}
+function colourCandidates(colourEn,colourAr){
+ const cands=new Set();
+ const add=x=>{if(x)cands.add(normColour(x))};
+ add(colourAr);add(colourEn);
+ for(const[en,syns]of Object.entries(COLOUR_SYNONYMS)){
+   if(normColour(en)===normColour(colourEn)||syns.some(x=>normColour(x)===normColour(colourAr)||normColour(x)===normColour(colourEn))){
+     add(en);syns.forEach(add)}}
+ // compound colours e.g. Black-White / Black-Grey
+ const parts=String(colourEn||'').split(/[-/x×]/).map(x=>x.trim()).filter(Boolean);
+ if(parts.length>1){const arParts=parts.map(pt=>(COLOUR_SYNONYMS[pt]||[pt])[0]);
+   [arParts.join(' '),arParts.join('/'),arParts.join('-'),arParts.join('x'),arParts.join('×'),
+    [...arParts].reverse().join(' '),[...arParts].reverse().join('/'),
+    parts.join(' '),parts.join('/')].forEach(add);
+   parts.forEach(pt=>{(COLOUR_SYNONYMS[pt]||[]).forEach(add);add(pt)})}
+ return cands}
+function resolveVendoorVariant(raw,colourEn,colourAr,size){
+ const vars=parseVendoorVariants(raw);const keys=Object.keys(vars);
+ if(!keys.length)return{ok:false,reason:'Vendoor product has no variants',available:[]};
+ const cands=colourCandidates(colourEn,colourAr);
+ let key=keys.find(k=>cands.has(normColour(k)));
+ if(!key){ // partial containment, longest key first (compound keys)
+   key=[...keys].sort((a,b)=>b.length-a.length).find(k=>{const nk=normColour(k);
+     return[...cands].some(c=>c&&(nk.includes(c)||c.includes(nk)))})}
+ if(!key)return{ok:false,reason:'Vendoor colour not found: '+colourEn+' (available: '+keys.join(', ')+')',available:keys};
+ const sizes=vars[key]||[];
+ const want=String(size).trim();
+ const exact=sizes.find(x=>String(x).trim()===want)||sizes.find(x=>(String(x).match(/\d+/)||[])[0]===want);
+ if(sizes.length&&!exact)return{ok:false,reason:'Vendoor size '+want+' not available for '+key+' (available: '+sizes.join(', ')+')',available:keys,colour:key,sizes};
+ return{ok:true,colour:key,size:exact||want,sizes}}
+let variantCache={at:0,data:null};
+async function vendoorVariantTable(){
+ if(variantCache.data&&Date.now()-variantCache.at<300000)return variantCache.data;
+ const m=await mergedProducts();const table=[];
+ for(const p of m.products){if(!p.vendoorId)continue;
+  try{const raw=await vendoorDetail(p.vendoorId);const vars=parseVendoorVariants(raw);
+   const rows=[];
+   for(const c of(p.colours||[])){const sizes=(c.sizes&&c.sizes.length?c.sizes:p.sizes)||[];
+     for(const sz of sizes){const r=resolveVendoorVariant(raw,c.name,c.colourAr,sz);
+       rows.push({colour:c.name,size:sz,ok:r.ok,vendoorColour:r.colour||null,vendoorSize:r.size||null,...(r.ok?{}:{reason:r.reason})})}}
+   table.push({vendoorId:p.vendoorId,name:p.name,variants:vars,rows,
+     matched:rows.filter(r=>r.ok).length,total:rows.length});
+  }catch(e){table.push({vendoorId:p.vendoorId,name:p.name,error:String(e.message||e),rows:[],matched:0,total:0})}}
+ variantCache={at:Date.now(),data:table};return table}
+
 function vImage(raw){let img=raw.main_photo||(Array.isArray(raw.images)&&raw.images[0])||'';
   if(!img)return '';
   const file=String(img).split('/').pop();
@@ -351,12 +414,12 @@ function shortName(name){const n=String(name||'').trim();
  if(/[\u0600-\u06FF]/.test(n))return code?code[0].toUpperCase():(latin||'SNEAKERS');
  return n.length>26?n.split(' ').slice(0,3).join(' '):n}
 function normalizeVendoor(raw,over={}){
-  const variants=(raw.variants&&typeof raw.variants==='object'&&!Array.isArray(raw.variants))?raw.variants:{};
+  const variants=parseVendoorVariants(raw);
   const img=vImage(raw);
   const colours=Object.keys(variants).length?Object.entries(variants).map(([ar,sizes])=>{
     const name=COLOUR_AR[ar.trim()]||ar.trim();
     const sz=(Array.isArray(sizes)?sizes:[]).map(x=>+x).filter(x=>x>0);
-    return{name,colourAr:ar.trim(),image:img,theme:THEME_BY_COLOUR[name]||'Panda',...(sz.length?{sizes:sz}:{})};
+    return{name,colourAr:ar.trim(),vendoorColour:ar.trim(),image:img,theme:THEME_BY_COLOUR[name]||'Panda',...(sz.length?{sizes:sz}:{})};
   }):[{name:'Black',image:img,theme:'Panda'}];
   const sizes=[...new Set(colours.flatMap(c=>c.sizes||[]))].sort((a,b)=>a-b);
   const buy=+raw.purchasing_price||0,comm=+raw.commission||0;
@@ -386,6 +449,9 @@ async function handler(req,res){
     if(s&&s.userId){me=db.users.find(x=>x.id===s.userId||x.email===s.userId)||null;
      if(!me&&String(s.userId).includes('@')){me=await sbCustomerByEmail(s.userId);if(me)db.users.push(me)}}
     const isAdmin=!!(s&&s.admin);
+    if(p==='/api/vendoor-variants'&&req.method==='GET'){try{const table=await vendoorVariantTable();
+      return send(res,200,{ok:table.every(t=>t.matched===t.total),matched:table.reduce((a,t)=>a+t.matched,0),total:table.reduce((a,t)=>a+t.total,0),table})}
+      catch(e){return send(res,502,{ok:false,error:String(e.message||e)})}}
     if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorDryRun:vDryRun(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY,supabaseConfigured:sbOn(),supabaseError:sbError});
     if(p==='/api/products'&&req.method==='GET'){return send(res,200,await supabaseCatalog())}
     if(p==='/api/locations'&&req.method==='GET'){try{if(!locCache.data||Date.now()-locCache.at>3600000){const loc=await vendoorLocations();const govs=Array.isArray(loc)?loc:(loc.governorates||[]);locCache={at:Date.now(),data:govs.map(g=>({id:g.id,name:g.name,shipping_cost:g.shipping_cost||0,cities:(g.city||[]).map(c=>({id:c.id,name:c.name}))}))}}return send(res,200,{governorates:locCache.data})}catch(e){return send(res,502,{error:'locations unavailable',governorates:[]})}}
@@ -429,7 +495,7 @@ async function handler(req,res){
         if(col.sizes&&!col.sizes.includes(+it.size))return send(res,400,{error:`${prod.name} ${col.name} not available in size ${it.size}`});
         const qty=Math.min(10,Math.max(1,+it.qty||1));
         if((prod.stock??999)<qty)return send(res,409,{error:`${prod.name} out of stock`});
-        items.push({productId:prod.id,vendoorId:prod.vendoorId||null,name:prod.name,colour:col.name,colourAr:col.colourAr||COLOUR_AR_REV[col.name]||col.name,size:+it.size,qty,price:prod.price});subtotal+=prod.price*qty;}
+        items.push({productId:prod.id,vendoorId:prod.vendoorId||null,name:prod.name,colour:col.name,colourAr:col.colourAr||COLOUR_AR_REV[col.name]||col.name,vendoorColour:col.vendoorColour||col.colourAr||null,size:+it.size,qty,price:prod.price});subtotal+=prod.price*qty;}
       const shipRow=db.shipping.find(x=>locMatch(x.governorate,c.governorate)||locMatch(x.governorate,GOV_ALIASES[normLoc(c.governorate)]||''));
       const shipping=(db.freeShippingEnabled&&subtotal>=db.freeShippingOver)?0:(shipRow&&shipRow.cost>0?shipRow.cost:db.defaultShipping); // Vendoor live shipping_cost where set (Cairo 45, Beheira 50); 0 in Vendoor = editable default base
       const order={id:uid(),code:'SNK-'+crypto.randomBytes(3).toString('hex').toUpperCase(),idempotencyKey:idem||uid(),userId:me.id,
