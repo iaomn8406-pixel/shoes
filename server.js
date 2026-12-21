@@ -22,7 +22,7 @@ const withThemes=products=>products.map(p=>({...p,colours:(p.colours||[]).map(c=
 async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;if(!url||!key)return null;
  try{const h={apikey:key,Authorization:'Bearer '+key};const[pr,sr]=await Promise.all([fetch(url+'/rest/v1/products?select=*&active=eq.true&order=sort_order',{headers:h}),fetch(url+'/rest/v1/shipping_rates?select=*',{headers:h})]);
  if(!pr.ok)return null;const rows=await pr.json();if(!rows.length)return null;
- const products=withThemes(rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[]})));
+ const products=withThemes(rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[],compareAtPrice:r.compare_at_price?+r.compare_at_price:null})));
  let shipping=db.shipping;if(sr.ok){const srows=await sr.json();if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}
  return{products,shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'supabase'}}catch(e){return null}}
 const uid=()=>crypto.randomBytes(8).toString('hex');
@@ -32,7 +32,7 @@ const sessions=new Map(); // token -> {userId, admin}
 const rate=new Map();
 function limited(ip,key,max,win){const k=ip+key,now=Date.now(),a=(rate.get(k)||[]).filter(t=>now-t<win);a.push(now);rate.set(k,a);return a.length>max}
 function send(res,code,obj,headers={}){const b=Buffer.from(JSON.stringify(obj));res.writeHead(code,{'Content-Type':'application/json','Content-Length':b.length,...headers});res.end(b)}
-function body(req){return new Promise(r=>{let d='';req.on('data',c=>{d+=c;if(d.length>2e6)req.destroy()});req.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch{r({})}})})}
+function body(req){return new Promise(r=>{let d='';req.on('data',c=>{d+=c;if(d.length>4e6)req.destroy()});req.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch{r({})}})})}
 function auth(req){const c=req.headers.cookie||'',m=c.match(/sid=([a-f0-9]+)/);return m?sessions.get(m[1]):null}
 function setSid(res,s){const t=crypto.randomBytes(24).toString('hex');sessions.set(t,s);return {'Set-Cookie':`sid=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7*86400}`}}
 const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,phone:u.phone||''}:null;
@@ -52,13 +52,31 @@ const money=n=>n.toLocaleString('en-EG')+' EGP';
 function orderEmailHtml(o,title){return `<div style="font-family:Arial"><h2>${title}</h2><p>Order <b>${o.code}</b> — ${o.status}</p><ul>${o.items.map(i=>`<li>${i.name} — ${i.colour} — size ${i.size} × ${i.qty} — ${money(i.price*i.qty)}</li>`).join('')}</ul><p>Subtotal ${money(o.subtotal)} · Shipping ${money(o.shipping)} · <b>Total ${money(o.total)} (Cash on delivery)</b></p><p>${o.customer.name} · ${o.customer.phone} · ${o.customer.governorate} — ${o.customer.address}</p></div>`}
 
 // ---- Vendoor integration (Atlas pattern; active only when env configured) ----
-let vendoorToken=process.env.VENDOOR_API_TOKEN||null;
-const VB=()=>(process.env.VENDOOR_BASE_URL||'https://aff.ven-door.com').replace(/\/$/,'');
-const vConfigured=()=>!!(process.env.VENDOOR_API_TOKEN||(process.env.VENDOOR_EMAIL&&process.env.VENDOOR_PASSWORD));
+// Env lookup tolerant of naming variants/case/quotes: Vercel env names are
+// case-sensitive and a value only reaches Production if scoped to Production
+// AND the project is redeployed after adding it. Canonical names remain
+// VENDOOR_EMAIL / VENDOOR_PASSWORD / VENDOOR_API_TOKEN / VENDOOR_BASE_URL.
+const envGet=(...names)=>{const norm=x=>String(x).toUpperCase().replace(/[^A-Z0-9]/g,'');
+  for(const n of names){const want=norm(n);
+    for(const k of Object.keys(process.env))if(norm(k)===want){
+      const v=String(process.env[k]||'').trim().replace(/^["']|["']$/g,'');
+      if(v)return v}}
+  return ''};
+const vEmail=()=>envGet('VENDOOR_EMAIL','VENDOOR_MAIL','VENDOOR_USERNAME','VENDOOR_USER','VEN_DOOR_EMAIL');
+const vPassword=()=>envGet('VENDOOR_PASSWORD','VENDOOR_PASS','VEN_DOOR_PASSWORD');
+const vTokenEnv=()=>envGet('VENDOOR_API_TOKEN','VENDOOR_TOKEN','VEN_DOOR_API_TOKEN');
+const vEnvStatus=()=>({email:!!vEmail(),password:!!vPassword(),token:!!vTokenEnv(),
+  missing:[...(!vEmail()&&!vTokenEnv()?['VENDOOR_EMAIL']:[]),...(!vPassword()&&!vTokenEnv()?['VENDOOR_PASSWORD']:[])]});
+const vMissingMsg=()=>{const m=vEnvStatus().missing;
+  return 'Vendoor is NOT connected on this deployment. Missing on the server: '+(m.join(' + ')||'none')+
+  '. In Vercel: Project > Settings > Environment Variables, add them for the Production environment (exact names VENDOOR_EMAIL and VENDOOR_PASSWORD), then Deployments > Redeploy. Adding variables alone does not update the live site.'};
+let vendoorToken=vTokenEnv()||null;
+const VB=()=>(envGet('VENDOOR_BASE_URL','VEN_DOOR_BASE_URL')||'https://aff.ven-door.com').replace(/\/$/,'');
+const vConfigured=()=>!!(vTokenEnv()||(vEmail()&&vPassword()));
 async function vendoorLogin(){
   if(vendoorToken)return vendoorToken;
-  if(!process.env.VENDOOR_EMAIL||!process.env.VENDOOR_PASSWORD)return null;
-  const r=await fetch(VB()+'/api/easy/orders/login',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json',lang:'ar'},body:JSON.stringify({email:process.env.VENDOOR_EMAIL,password:process.env.VENDOOR_PASSWORD})});
+  if(!vEmail()||!vPassword())return null;
+  const r=await fetch(VB()+'/api/easy/orders/login',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json',lang:'ar'},body:JSON.stringify({email:vEmail(),password:vPassword()})});
   const j=await r.json().catch(()=>({}));
   if(!r.ok||j.status===0)throw new Error('Vendoor login failed');
   vendoorToken=j.data?.api_token||j.data?.token;return vendoorToken;
@@ -67,7 +85,7 @@ async function vFetch(path,opts={},retry=true){
   const tok=await vendoorLogin();if(!tok)throw new Error('Vendoor credentials not configured');
   const r=await fetch(VB()+path,{...opts,headers:{Authorization:'Bearer '+tok,Accept:'application/json',lang:'ar','Content-Type':'application/json',...(opts.headers||{})}});
   const j=await r.json().catch(()=>({}));
-  if((r.status===401||/unauthenticated/i.test(j.msg||''))&&retry&&!process.env.VENDOOR_API_TOKEN){vendoorToken=null;return vFetch(path,opts,false)}
+  if((r.status===401||/unauthenticated/i.test(j.msg||''))&&retry&&!vTokenEnv()){vendoorToken=null;return vFetch(path,opts,false)}
   return{r,j};
 }
 async function vendoorLocations(){ // public endpoint: governorates + cities + live shipping
@@ -76,8 +94,8 @@ async function vendoorLocations(){ // public endpoint: governorates + cities + l
 }
 async function vendoorForward(order){
   try{
-    if(process.env.VENDOOR_DRY_RUN==='1')return{forwarded:false,reason:'dry-run'};
-    if(!vConfigured())return{forwarded:false,reason:'Vendoor env not configured — order queued, use admin Re-forward after setup'};
+    if(envGet('VENDOOR_DRY_RUN')==='1')return{forwarded:false,reason:'dry-run'};
+    if(!vConfigured())return{forwarded:false,reason:vMissingMsg()};
     // resolve governorate/city IDs live (names matched, Arabic or English)
     let govId=order.customer.governorateId||'',cityId=order.customer.cityId||'';
     try{const loc=await vendoorLocations();const govs=Array.isArray(loc)?loc:(loc.governorates||loc.cities||[]);
@@ -105,6 +123,55 @@ async function vendoorImport(){
     const prods=j.data?.products||[];all.push(...prods);if(!j.data?.more||!prods.length)break;}}
   return all;
 }
+let vCatalogCache={at:0,list:[]};
+async function vendoorCatalog(){if(Date.now()-vCatalogCache.at<300000&&vCatalogCache.list.length)return vCatalogCache.list;
+  const list=await vendoorImport();vCatalogCache={at:Date.now(),list};return list}
+// Name search must NOT sync the whole catalog (~90 requests -> Vercel timeout,
+// which looked like "nothing appeared"). Scan category pages in small parallel
+// batches and stop as soon as enough matches are found.
+async function vendoorSearchByName(q){
+  if(Date.now()-vCatalogCache.at<300000&&vCatalogCache.list.length)
+    return vCatalogCache.list.filter(x=>String(x.name||'').toLowerCase().includes(q)).slice(0,12);
+  const cats=await vFetch('/api/categories');const list=cats.j.data?.categories||[];
+  const jobs=[];for(const c of list)for(let page=1;page<=6;page++)jobs.push([c.id,page]);
+  const found=[];let scanned=0;
+  for(let i=0;i<jobs.length&&found.length<12&&scanned<70;i+=5){
+    const batch=jobs.slice(i,i+5);scanned+=batch.length;
+    const pages=await Promise.all(batch.map(([cid,page])=>vFetch(`/api/products?category_id=${cid}&page=${page}`).then(x=>x.j.data?.products||[]).catch(()=>[])));
+    for(const prods of pages)for(const pr of prods)
+      if(String(pr.name||'').toLowerCase().includes(q)&&!found.some(f=>f.id===pr.id))found.push(pr);
+  }
+  return found.slice(0,12)}
+const COLOUR_AR={'اسود':'Black','أسود':'Black','ابيض':'White','أبيض':'White','رمادي':'Grey','بيج':'Beige','كحلي':'Navy','برجندي':'Burgundy','ازرق':'Blue','أزرق':'Blue','لبني':'Light Blue','احمر':'Red','أحمر':'Red','بينك':'Pink','وردي':'Pink','اخضر':'Green','أخضر':'Green','زيتي':'Olive','برتقالي':'Orange','بنفسجي':'Lavender','موف':'Lavender','بني':'Brown','دهبي':'Gold','فضي':'Grey'};
+function vImage(raw){let img=raw.main_photo||(Array.isArray(raw.images)&&raw.images[0])||'';
+  if(!img)return '';
+  if(/^https?:\/\//.test(img))return img;
+  const file=String(img).split('/').pop();
+  // Atlas-verified: API path /storage/products_image/<file> is dead; real file
+  // lives at /uploads/products_images/<vendoorId-4829>/<file>.
+  return VB()+'/uploads/products_images/'+(+raw.id-4829)+'/'+file}
+function normalizeVendoor(raw,over={}){
+  const variants=(raw.variants&&typeof raw.variants==='object'&&!Array.isArray(raw.variants))?raw.variants:{};
+  const img=vImage(raw);
+  const colours=Object.keys(variants).length?Object.entries(variants).map(([ar,sizes])=>{
+    const name=COLOUR_AR[ar.trim()]||ar.trim();
+    const sz=(Array.isArray(sizes)?sizes:[]).map(x=>+x).filter(x=>x>0);
+    return{name,colourAr:ar.trim(),image:img,theme:THEME_BY_COLOUR[name]||'Panda',...(sz.length?{sizes:sz}:{})};
+  }):[{name:'Black',image:img,theme:'Panda'}];
+  const sizes=[...new Set(colours.flatMap(c=>c.sizes||[]))].sort((a,b)=>a-b);
+  const buy=+raw.purchasing_price||0,comm=+raw.commission||0;
+  const price=+over.price||+raw.minimum_price||(buy+comm)||buy||0;
+  const name=String(raw.name||'').replace(/\([^)]*\)/g,'').replace(/\s+/g,' ').trim();
+  const desc=String(raw.description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,600);
+  return{vendoorId:+raw.id||null,name,price,compareAtPrice:over.compareAtPrice?+over.compareAtPrice:null,
+    minPrice:+raw.minimum_price||null,maxPrice:+raw.maximum_price||null,buyPrice:buy||null,commission:comm||null,
+    stock:50,active:true,category:over.category||'Sneakers',sizes:sizes.length?sizes:[41,42,43,44,45],
+    fit:'True to size',description:desc,colours,image:img};
+}
+async function vendoorDetail(id){const{r,j}=await vFetch('/api/product/'+id);
+  const raw=j.data?.product||j.data||null;
+  if(!raw||!raw.id)throw new Error('Vendoor product '+id+' not found');
+  return raw}
 async function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','SAMEORIGIN');
   res.setHeader('Referrer-Policy','same-origin');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
@@ -113,7 +180,7 @@ async function handler(req,res){
   if(p.startsWith('/api/')){
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
-    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
+    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY});
     if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:withThemes(db.products.filter(x=>x.active)),shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled,source:'seed'})}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled});
     // tracking (customer journey)
@@ -187,7 +254,7 @@ async function handler(req,res){
       if(p==='/api/admin/overview')return send(res,200,{orders:db.orders.length,revenue:db.orders.filter(o=>o.status!=='cancelled').reduce((a,o)=>a+o.total,0),
         customers:db.users.length,products:db.products.filter(x=>x.active).length,
         abandoned:db.carts.filter(c=>c.items.length).length,events:db.events.length,
-        recentOrders:[...db.orders].reverse().slice(0,10),vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
+        recentOrders:[...db.orders].reverse().slice(0,10),vendoorConfigured:vConfigured(),vendoorEnv:vEnvStatus(),emailConfigured:!!process.env.RESEND_API_KEY});
       if(p==='/api/admin/orders')return send(res,200,{orders:[...db.orders].reverse()});
       if(p==='/api/admin/order-status'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);
         if(!o)return send(res,404,{error:'Order not found'});
@@ -203,13 +270,48 @@ async function handler(req,res){
       if(p==='/api/admin/products'&&req.method==='GET')return send(res,200,{products:db.products});
       if(p==='/api/admin/products'&&req.method==='POST'){const b=await body(req);
         if(b.id){const prod=db.products.find(x=>x.id===b.id);if(!prod)return send(res,404,{error:'Not found'});
-          ['name','price','stock','active','sizes','colours','description','category','vendoorId'].forEach(k=>{if(b[k]!==undefined)prod[k]=b[k]});save();return send(res,200,{product:prod})}
+          ['name','price','compareAtPrice','stock','active','sizes','colours','description','category','vendoorId','fit'].forEach(k=>{if(b[k]!==undefined)prod[k]=b[k]});save();return send(res,200,{product:prod})}
         if(!b.name||!b.price)return send(res,400,{error:'Name and price required'});
-        const prod={id:uid(),name:b.name,price:+b.price,stock:b.stock??50,active:true,sizes:b.sizes||[41,42,43,44,45],colours:b.colours||[],description:b.description||'',category:b.category||'Sneakers',vendoorId:b.vendoorId||null};
+        const prod={id:uid(),name:b.name,price:+b.price,compareAtPrice:b.compareAtPrice?+b.compareAtPrice:null,stock:b.stock??50,active:true,sizes:b.sizes||[41,42,43,44,45],colours:b.colours||[],description:b.description||'',category:b.category||'Sneakers',fit:b.fit||'True to size',vendoorId:b.vendoorId||null};
         db.products.push(prod);save();return send(res,201,{product:prod})}
+      if(p==='/api/admin/vendoor-search'&&req.method==='POST'){try{
+        if(!vConfigured())return send(res,400,{error:vMissingMsg()});
+        const b=await body(req),q=String(b.query||'').trim();if(!q)return send(res,400,{error:'Paste a Vendoor link/ID or type a product name'});
+        const idm=q.match(/product\/(\d+)/)||q.match(/^(\d+)$/);
+        let raws=[];
+        if(idm)raws=[await vendoorDetail(idm[1])];
+        else raws=await vendoorSearchByName(q.toLowerCase());
+        const results=raws.map(r=>normalizeVendoor(r)).map(r=>({...r,alreadyImported:db.products.some(x=>x.vendoorId===r.vendoorId)}));
+        return send(res,200,{results})}catch(e){return send(res,502,{error:String(e.message||e)})}}
+      if(p==='/api/admin/import-vendoor-product'&&req.method==='POST'){try{
+        if(!vConfigured())return send(res,400,{error:vMissingMsg()});
+        const b=await body(req);if(!b.vendoorId)return send(res,400,{error:'vendoorId required'});
+        const raw=await vendoorDetail(b.vendoorId);
+        const norm=normalizeVendoor(raw,{price:b.price,compareAtPrice:b.compareAtPrice,category:b.category});
+        if(b.image&&/^data:image\/(png|webp|jpeg);base64,/.test(b.image)&&b.image.length<1800000)
+          norm.colours.forEach(c=>c.image=b.image);
+        if(norm.minPrice&&norm.price<norm.minPrice)return send(res,400,{error:'Price below Vendoor minimum '+norm.minPrice+' EGP'});
+        if(norm.maxPrice&&norm.price>norm.maxPrice)return send(res,400,{error:'Price above Vendoor maximum '+norm.maxPrice+' EGP'});
+        const ex=db.products.find(x=>x.vendoorId===norm.vendoorId);
+        if(ex){ // refresh from Vendoor but keep existing clean cut-out images per colour
+          const oldImg={};(ex.colours||[]).forEach(c=>{if(c.image)oldImg[c.name]=c.image});
+          norm.colours.forEach(c=>{if(oldImg[c.name])c.image=oldImg[c.name]});
+          Object.assign(ex,norm);save();return send(res,200,{product:ex,updated:true})}
+        const prod={id:uid(),...norm};db.products.push(prod);save();return send(res,201,{product:prod,updated:false});
+        }catch(e){return send(res,502,{error:String(e.message||e)})}}
       if(p==='/api/admin/import-vendoor'&&req.method==='POST'){try{const list=await vendoorImport();
         return send(res,200,{ok:true,count:Array.isArray(list)?list.length:0,note:'Fetched from Vendoor. Map/activate items in Products.',sample:Array.isArray(list)?list.slice(0,3):list})}
         catch(e){return send(res,502,{error:String(e.message||e)})}}
+      if(p==='/api/admin/delete-product'&&req.method==='POST'){const b=await body(req);
+        const i=db.products.findIndex(x=>x.id===b.id);if(i<0)return send(res,404,{error:'Product not found'});
+        const[removed]=db.products.splice(i,1);save();return send(res,200,{ok:true,removed:removed.name})}
+      if(p==='/api/admin/image-proxy'&&req.method==='GET'){try{
+        const target=new URL(u.searchParams.get('url')||'');
+        if(!/(^|\.)ven-door\.com$/.test(target.hostname))return send(res,400,{error:'Only Vendoor images can be proxied'});
+        const r=await fetch(target);if(!r.ok)return send(res,502,{error:'Image fetch failed '+r.status});
+        const buf=Buffer.from(await r.arrayBuffer());
+        res.writeHead(200,{'Content-Type':r.headers.get('content-type')||'image/jpeg','Content-Length':buf.length,'Cache-Control':'private, max-age=3600'});
+        return res.end(buf)}catch(e){return send(res,502,{error:String(e.message||e)})}}
       if(p==='/api/admin/customers')return send(res,200,{customers:db.users.map(pubUser),newsletter:db.newsletter});
       if(p==='/api/admin/carts')return send(res,200,{carts:db.carts.filter(c=>c.items.length)});
       if(p==='/api/admin/cart-remind'&&req.method==='POST'){const b=await body(req);const c=db.carts.find(x=>x.key===b.key);
@@ -220,6 +322,20 @@ async function handler(req,res){
       if(p==='/api/admin/shipping'&&req.method==='POST'){const b=await body(req);
         if(Array.isArray(b.shipping))db.shipping=b.shipping;if(b.freeShippingOver!=null)db.freeShippingOver=Math.max(0,+b.freeShippingOver||0);if(b.freeShippingEnabled!=null)db.freeShippingEnabled=!!b.freeShippingEnabled;if(b.defaultShipping!=null)db.defaultShipping=+b.defaultShipping;
         save();return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver,freeShippingEnabled:!!db.freeShippingEnabled})}
+      if(p==='/api/admin/send-status-email'&&req.method==='POST'){const b=await body(req);
+        const allowed=['confirmed','preparing','shipped','delivered','cancelled'];
+        if(!allowed.includes(b.status))return send(res,400,{error:'Choose a status'});
+        let targets=[];
+        if(b.all)targets=db.orders.filter(o=>o.customer&&o.customer.email);
+        else if(Array.isArray(b.orderIds)&&b.orderIds.length)targets=db.orders.filter(o=>b.orderIds.includes(o.id));
+        else if(Array.isArray(b.emails)&&b.emails.length)targets=b.emails.map(e=>({code:'—',status:b.status,items:[],subtotal:0,shipping:0,total:0,customer:{name:'',phone:'',governorate:'',address:'',email:e}}));
+        if(!targets.length)return send(res,400,{error:'Select at least one customer/order, or choose All'});
+        const titles={confirmed:'Your order is confirmed',preparing:'Your order is being prepared',shipped:'Your order is on its way',delivered:'Delivered — enjoy your sneakers!',cancelled:'Your order was cancelled'};
+        let sent=0,stored=0;
+        for(const o of targets){const rec=await email(o.customer.email,`Order ${o.code}: ${b.status} — Sneakers`,orderEmailHtml({...o,status:b.status},titles[b.status]));
+          if(rec.sent)sent++;else stored++}
+        return send(res,200,{ok:true,count:targets.length,sent,stored,resendConfigured:!!process.env.RESEND_API_KEY,
+          note:process.env.RESEND_API_KEY?'Sent via Resend':'Stored in outbox — link Resend (RESEND_API_KEY) to actually send'})}
       if(p==='/api/admin/outbox')return send(res,200,{outbox:[...db.outbox].reverse().slice(0,100)});
       if(p==='/api/admin/messages')return send(res,200,{messages:[...db.messages].reverse()});
     }

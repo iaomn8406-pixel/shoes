@@ -10,6 +10,7 @@ create table if not exists public.products (
   vendoor_id bigint,
   name text not null,
   price numeric(10,2) not null check (price >= 0),
+  compare_at_price numeric(10,2) check (compare_at_price is null or compare_at_price >= 0),
   stock int,
   active boolean not null default true,
   category text,

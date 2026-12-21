@@ -321,6 +321,14 @@ th{color:var(--navy)}th,td{border-bottom-color:#E3EAF4}
  .miniitems{max-height:172px;overflow:auto}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.salebadge{display:inline-block;background:#C8102E;color:#fff;font-weight:800;font-size:.78em;padding:2px 9px;border-radius:999px;vertical-align:middle;margin-left:8px;letter-spacing:.02em}
+.was{text-decoration:line-through;opacity:.55;font-weight:600;margin-right:8px}
+.card{position:relative}.card .salebadge{position:absolute;top:12px;left:12px;margin:0;z-index:2}
+.vresult{display:flex;gap:14px;align-items:center;flex-wrap:wrap;border:1px solid rgba(11,27,51,.12);border-radius:16px;padding:12px;margin:10px 0;background:rgba(255,255,255,.65)}
+.vresult img{width:130px;height:86px;object-fit:contain}
+.vresult .vmeta{flex:1;min-width:200px}
+#adminBtn{border:2px solid #C8102E!important}
 </style>
 <style>
 /* panels/menus: smooth fade+rise, centered; shop-all transparent blur */
@@ -359,10 +367,10 @@ th{color:var(--navy)}th,td{border-bottom-color:#E3EAF4}
 <svg width="0" height="0" style="position:absolute"><symbol id="hexS" viewBox="0 0 100 112"><path d="M50 5 L93 30 L93 82 L50 107 L7 82 L7 30 Z" fill="#fff" stroke="var(--hexS)" stroke-width="8" stroke-linejoin="round"/></symbol></svg>
 <div class="stage pre" id="stage">
  <div class="mobilelogo" role="img" aria-label="Sneakers"><div class="brandlogo"></div></div>
-  <nav class="topnav px" data-d="6"><button onclick="openShop()">Shop all</button><button onclick="openCart()">Bag <span id="navCount"></span></button><button id="acctBtn" onclick="openAccount()">Sign in</button><button onclick="openTrack()">Track order</button></nav>
+  <nav class="topnav px" data-d="6"><button onclick="openShop()">Shop all</button><button onclick="openCart()">Bag <span id="navCount"></span></button><button id="acctBtn" onclick="openAccount()">Sign in</button><button onclick="openTrack()">Track order</button><button id="adminBtn" onclick="location.hash='admin';openAdmin()">Admin</button></nav>
  <div class="acct tl px" data-d="8">
    <div class="hexwrap"><svg class="hx"><use href="#hexS"/></svg><div class="hexin"><img id="avatar" alt=""></div></div>
-   <div class="goldpill">GOLD</div>
+   
  </div>
  <div class="prod tr px" data-d="8">
    <div class="brandchip" role="img" aria-label="Sneakers"><div class="brandlogo"></div></div>
@@ -438,6 +446,8 @@ let PRODUCTS=[],SHIPPING=[],FREE_OVER=1500,FREE_ENABLED=false,cur=0,curColour=0,
 let cart=JSON.parse(localStorage.getItem('snk_cart')||'[]'),user=null,wishlist=new Set(JSON.parse(localStorage.getItem('snk_wish')||'[]'));
 const session=localStorage.getItem('snk_session')||(localStorage.setItem('snk_session',Math.random().toString(36).slice(2)),localStorage.getItem('snk_session'));
 const money=n=>n.toLocaleString('en-EG')+' EGP';
+const discountPct=p=>(p&&p.compareAtPrice&&+p.compareAtPrice>+p.price)?Math.round((1-p.price/p.compareAtPrice)*100):0;
+const priceHtml=p=>discountPct(p)?`<span class="was">${money(+p.compareAtPrice)}</span>${money(p.price)}<span class="salebadge">-${discountPct(p)}%</span>`:money(p.price);
 const prod=()=>PRODUCTS[cur],col=()=>prod().colours[curColour];
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2600)}
 async function api(path,opts={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opts});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Error '+r.status));return j}
@@ -461,7 +471,7 @@ function buildStage(){
    d.innerHTML=`<img src="${c.image}" alt="${p.name} ${c.name}">`;sf.append(d)}));
  const track=$('#track');track.querySelectorAll('.thumb').forEach(e=>e.remove());
  PRODUCTS.forEach((p,i)=>{const b=document.createElement('button');b.className='thumb';b.setAttribute('aria-label',p.name);
-   b.innerHTML=`${i===1||i===3?'<span class="dot"></span>':''}<span class="disc"><img src="${p.colours[0].image}" alt=""></span>`;
+   b.innerHTML=`<span class="disc"><img src="${p.colours[0].image}" alt=""></span>`;
    b.onclick=()=>{stopAuto();go(i,Math.sign(i-cur)||1)};track.append(b)});
 }
 function shoeEl(i,j){return document.querySelector(`.shoe[data-k="${i}-${j}"]`)}
@@ -479,7 +489,7 @@ function renderMeta(animate=true){
  swap($('#pName'),p.name);swap($('#pSub'),`${p.category} · ${c.name}`);$('#pNum').textContent=String(cur+1).padStart(2,'0');
  document.title=p.name+' — Sneakers';
  $('#avatar').src=c.image;
- $('#descTitle').textContent=p.name+' — '+money(p.price);
+ $('#descTitle').innerHTML=p.name+' — '+priceHtml(p);
  $('#descText').textContent=p.description+' '+(p.fit||'');
  $('#addLab').textContent='Add to bag  '+money(p.price);
  $('#wishLab').textContent=wishlist.has(p.id)?'Wishlisted ♥':'Wishlist';
@@ -606,7 +616,7 @@ function addToBag(){stopAuto();
  if(!curSize){toast('Pick a size first');$('#sizes').animate([{transform:'translateX(-50%)'},{transform:'translateX(calc(-50% - 8px))'},{transform:'translateX(calc(-50% + 8px))'},{transform:'translateX(-50%)'}],{duration:350});return}
  const p=prod(),c=col();
  const ex=cart.find(i=>i.productId===p.id&&i.colour===c.name&&i.size===curSize);
- if(ex)ex.qty++;else cart.push({productId:p.id,name:p.name,colour:c.name,size:curSize,qty:1,price:p.price,image:c.image});
+ if(ex)ex.qty++;else cart.push({productId:p.id,name:p.name,colour:c.name,size:curSize,qty:1,price:p.price,compareAtPrice:p.compareAtPrice||null,image:c.image});
  track('add_to_bag',p.id);
  // flyer to B key (prompt §9)
  const wrap=$('#shoeWrap').getBoundingClientRect(),key=$('#bKey').getBoundingClientRect();
@@ -656,7 +666,7 @@ function openSizeGuide(){openOv(`<h2>Size guide</h2><p class="sub2">Measure your
 function openShop(){openOv(`<h2>Shop all sneakers</h2><p class="sub2">Cash on delivery · account required to order${FREE_ENABLED?' · free shipping over '+money(FREE_OVER):''}</p>
  <div class="grid">${PRODUCTS.map((p,i)=>`<div class="card"><img src="${p.colours[0].image}"><h3>${p.name}</h3>
  <div>${p.colours.map(c=>c.name).join(' · ')}</div><div>Sizes ${p.sizes[0]}–${p.sizes[p.sizes.length-1]}</div>
- <div class="pr">${money(p.price)}</div><button onclick="closeOv();go(${i},1)">View & pick colour</button></div>`).join('')}</div>`)}
+ ${discountPct(p)?`<span class="salebadge">-${discountPct(p)}%</span>`:``}<div class="pr">${discountPct(p)?`<span class="was">${money(+p.compareAtPrice)}</span>`:``}${money(p.price)}</div><button onclick="closeOv();go(${i},1)">View & pick colour</button></div>`).join('')}</div>`)}
 function stepsHtml(active){const labels=['Bag','Checkout','Done'];
  return `<div class="steps" aria-label="Step ${active} of 3">${labels.map((l,k)=>`${k?`<div class="stepbar ${k<active?'done':''}"></div>`:''}<div class="step ${k+1===active?'on':k+1<active?'done':''}"><i>${k+1<active?'✓':k+1}</i><span>${l}</span></div>`).join('')}</div>`}
 function cartCount(){return cart.reduce((a,i)=>a+i.qty,0)}
@@ -686,7 +696,7 @@ function openCart(anim='up'){if(!cart.length)return openOv(`<div class="emptybag
   <div class="cithumb"><img src="${i.image}" alt="${i.name}"></div>
   <div class="ciinfo"><b>${i.name}</b>
    <div class="cimeta"><span class="chip"><i style="background:${SWATCH[i.colour]||'#9AA0A6'}"></i>${i.colour}</span><span class="chip">Size ${i.size}</span></div>
-   <div class="ciunit">${money(i.price)} each</div></div>
+   <div class="ciunit">${i.compareAtPrice&&i.compareAtPrice>i.price?`<span class="was">${money(i.compareAtPrice)}</span>`:``}${money(i.price)} each${i.compareAtPrice&&i.compareAtPrice>i.price?`<span class="salebadge">-${Math.round((1-i.price/i.compareAtPrice)*100)}%</span>`:``}</div></div>
   <div class="ciright">
    <div class="stepper"><button onclick="qty(${k},-1,this)" aria-label="Decrease quantity">−</button><span class="qtyval">${i.qty}</span><button onclick="qty(${k},1,this)" aria-label="Increase quantity">+</button></div>
    <b class="lineTotal">${money(i.price*i.qty)}</b>
@@ -790,7 +800,7 @@ async function openAdmin(){try{const me=await api('/api/auth/me');if(me.admin)re
 async function adminHome(tab='overview'){
  const tabs=[['overview','Overview'],['orders','Orders'],['products','Products'],['carts','Abandoned carts'],['customers','Customers'],['events','Journey'],['shipping','Shipping'],['outbox','Emails']];
  openOv(`<h2>Admin</h2><div class="tabs">${tabs.map(([k,l])=>`<button class="${tab===k?'on':''}" onclick="adminHome('${k}')">${l}</button>`).join('')}
- <button onclick="importVendoor()">Import from Vendoor</button><button onclick="logout()">Sign out</button></div><div id="admBody">Loading…</div>`);
+ <button onclick="adminHome('products').then(()=>setTimeout(()=>{const q=$('#vQuery');if(q){q.scrollIntoView({behavior:'smooth',block:'center'});q.focus()}},350))">🔍 Search / Import product</button><button onclick="logout()">Sign out</button></div><div id="admBody">Loading…</div>`);
  const B=$('#admBody');
  try{
  if(tab==='overview'){const o=await api('/api/admin/overview');
@@ -803,19 +813,36 @@ async function adminHome(tab='overview'){
    <td>${o.vendoor?.forwarded?'✅ '+ (o.vendoor.ref||'sent'):'⚠️ '+(o.vendoor?.reason||'not sent')}<br><button class="btn ghost" onclick="reforward('${o.id}')">Re-forward</button></td>
    <td><select onchange="setStatus('${o.id}',this.value)">${['new','confirmed','preparing','shipped','delivered','cancelled'].map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`).join('')}</table>`:'No orders yet.'}
  if(tab==='products'){const{products}=await api('/api/admin/products');
-   B.innerHTML=`<p class="sub2">Edit name, price, stock, sizes, colours/images (JSON), active. Changes apply to the store immediately.</p>`+
+   B.innerHTML=`<p class="sub2"><b>To add a new product:</b> use <b>Import from Vendoor</b> below — paste the product link/ID or type its name and Search. Editing fields below only changes products already in the store.</p>`+`<div class="card" style="margin-bottom:14px"><h3>Import from Vendoor</h3>
+     <p class="sub2">Paste a Vendoor product link or ID (e.g. https://aff.ven-door.com/product/6453) <b>or</b> type part of the product name, then Search. Pick a result and press Import — name, price, sizes, colours and photo come from Vendoor automatically, the photo background is removed, and it appears in the hero selector exactly like the other products. Set your selling price and an optional before-discount price first. If search says Vendoor is not connected, add VENDOOR_EMAIL + VENDOOR_PASSWORD in Vercel Environment Variables and Redeploy.</p>
+     <label>Vendoor link / ID / product name</label><input id="vQuery" placeholder="https://aff.ven-door.com/product/6453  or  ASICS">
+     <button class="btn" onclick="searchVendoor()">Search Vendoor</button>
+     <div id="vResults"></div></div>
+   <div class="card"><h3>Add product manually</h3>
+     <label>Name</label><input id="newName">
+     <div class="row"><div><label>Price after discount EGP</label><input id="newPrice" type="number"></div>
+     <div><label>Price before (optional)</label><input id="newCompare" type="number" placeholder="for discount badge"></div></div>
+     <div class="row"><div><label>Stock</label><input id="newStock" type="number" value="50"></div>
+     <div><label>Category</label><input id="newCat" value="Sneakers"></div></div>
+     <label>Sizes (comma)</label><input id="newSizes" value="41,42,43,44,45">
+     <label>Colour name</label><input id="newColour" value="Black">
+     <label>Image URL (optional) — background is removed automatically</label><input id="newImage" placeholder="https://…">
+     <label>…or upload product photo (background removed automatically)</label><input id="newImageFile" type="file" accept="image/*">
+     <label>Description</label><input id="newDesc">
+     <button class="btn" onclick="addProduct()">Add product</button></div>`+
    products.map(p=>`<div class="card" style="margin-bottom:14px"><div style="display:flex;gap:14px;flex-wrap:wrap">
      <img src="${p.colours[0]?.image||''}" style="width:150px;height:100px;object-fit:contain">
      <div style="flex:1;min-width:240px"><label>Name</label><input id="n-${p.id}" value="${p.name}">
-     <div class="row"><div><label>Price EGP</label><input id="pr-${p.id}" type="number" value="${p.price}"></div>
-     <div><label>Stock</label><input id="st-${p.id}" type="number" value="${p.stock}"></div></div>
+     <div class="row"><div><label>Price after discount EGP</label><input id="pr-${p.id}" type="number" value="${p.price}"></div>
+     <div><label>Price before (optional, for discount)</label><input id="cp-${p.id}" type="number" value="${p.compareAtPrice||''}" placeholder="e.g. 1200"></div></div>
+     <div class="row"><div><label>Stock</label><input id="st-${p.id}" type="number" value="${p.stock}"></div>
+     <div><label>Category</label><input id="ct-${p.id}" value="${p.category||''}"></div></div>
      <label>Sizes (comma)</label><input id="sz-${p.id}" value="${p.sizes.join(',')}">
      <label>Description</label><input id="ds-${p.id}" value="${(p.description||'').replace(/"/g,'&quot;')}">
      <label>Colours JSON [{name,image,theme,sizes?}]</label><textarea id="co-${p.id}" rows="4">${JSON.stringify(p.colours)}</textarea>
      <label><input type="checkbox" id="ac-${p.id}" ${p.active?'checked':''} style="width:auto"> Active</label><br>
-     <button class="btn dark" onclick="saveProduct('${p.id}')">Save</button></div></div></div>`).join('')+
-   `<div class="card"><h3>Add product</h3><label>Name</label><input id="newName"><label>Price</label><input id="newPrice" type="number">
-     <button class="btn" onclick="addProduct()">Add</button></div>`}
+     <button class="btn dark" onclick="saveProduct('${p.id}')">Save</button>
+     <button class="btn" style="background:#C8102E" onclick="deleteProduct('${p.id}','${p.name.replace(/'/g,'')}')">Delete product</button></div></div></div>`).join('')}
  if(tab==='carts'){const{carts}=await api('/api/admin/carts');
    B.innerHTML=carts.length?carts.map(c=>`<div class="cartline"><div style="flex:1"><b>${c.email||c.key}</b> · ${money(c.total)}<br>${c.items.map(i=>`${i.name||i.productId} ${i.colour||''} ${i.size||''} ×${i.qty}`).join(', ')}<br><small>${new Date(c.updatedAt).toLocaleString()}${c.reminded?' · reminded':''}</small></div>
    ${c.email?`<button class="btn ghost" onclick="remindCart('${c.key}')">Send reminder email</button>`:''}</div>`).join(''):'No abandoned carts.'}
@@ -830,20 +857,89 @@ async function adminHome(tab='overview'){
    <table><tr><th>Governorate</th><th>Cost EGP</th></tr>${s.shipping.map((r,i)=>`<tr><td>${r.governorate}</td><td><input id="ship-${i}" type="number" value="${r.cost}" style="width:110px"></td></tr>`).join('')}</table>
 
    <button class="btn dark" onclick="saveShipping()">Save shipping</button>`;window._ship=s.shipping}
- if(tab==='outbox'){const{outbox}=await api('/api/admin/outbox');
-   B.innerHTML=outbox.length?outbox.map(m=>`<div class="cartline"><div style="flex:1"><b>${m.subject}</b><br>${m.to} · ${m.sent?'sent':'stored (Resend not configured)'} · ${new Date(m.at).toLocaleString()}</div></div>`).join(''):'No emails yet.'}
+ if(tab==='outbox'){const[{outbox},{orders},{customers}]=await Promise.all([api('/api/admin/outbox'),api('/api/admin/orders'),api('/api/admin/customers')]);
+   B.innerHTML=`<div class="card" style="margin-bottom:14px"><h3>Send order-status email</h3>
+   <p class="sub2">Select orders/customers below (or All), choose the status, then Send. Until Resend is linked (RESEND_API_KEY in Vercel) emails are stored in the outbox below; after linking Resend they send for real.</p>
+   <div class="row"><div><label>Status</label><select id="mailStatus">
+     <option value="confirmed">Confirmed</option><option value="preparing">Preparing</option>
+     <option value="shipped">Shipped</option><option value="delivered">Delivered</option>
+     <option value="cancelled">Cancelled</option></select></div>
+   <div><label>Send to</label><select id="mailScope" onchange="document.querySelectorAll('.mailpick').forEach(c=>c.disabled=this.value==='all')">
+     <option value="selected">Selected below</option><option value="all">All customers with orders</option></select></div></div>
+   <button class="btn" onclick="sendStatusEmails()">Send status email</button>
+   <h3 style="margin-top:18px">Orders / customers</h3>
+   ${orders.length?orders.map(o=>`<label class="cartline" style="display:flex;gap:10px;align-items:center;cursor:pointer">
+     <input type="checkbox" class="mailpick" value="${o.id}" style="width:auto">
+     <span style="flex:1"><b>${o.code}</b> · ${o.customer.name} · ${o.customer.email}<br>
+     <small>${o.items.map(i=>i.name+' '+i.colour+' '+i.size).join(', ')} · ${money(o.total)} · current: ${o.status}</small></span></label>`).join('')
+   :'<p class="sub2">No orders yet. Customers: '+(customers.map(c=>c.email).join(', ')||'—')+'</p>'}
+   </div><h3>Email outbox</h3>`+
+   (outbox.length?outbox.map(m=>`<div class="cartline"><div style="flex:1"><b>${m.subject}</b><br>${m.to} · ${m.sent?'sent':'stored (Resend not configured)'} · ${new Date(m.at).toLocaleString()}</div></div>`).join(''):'No emails yet.')}
  }catch(e){B.innerHTML='<p class="err">'+e.message+'</p>'}}
 async function setStatus(id,status){try{await api('/api/admin/order-status',{method:'POST',body:JSON.stringify({id,status})});toast('Order '+status+' — customer emailed');adminHome('orders')}catch(e){toast(e.message)}}
 async function reforward(id){try{const{order}=await api('/api/admin/reforward',{method:'POST',body:JSON.stringify({id})});toast(order.vendoor.forwarded?'Sent to Vendoor':'Not sent: '+order.vendoor.reason);adminHome('orders')}catch(e){toast(e.message)}}
 async function saveProduct(id){try{await api('/api/admin/products',{method:'POST',body:JSON.stringify({id,
- name:$('#n-'+id).value,price:+$('#pr-'+id).value,stock:+$('#st-'+id).value,
+ name:$('#n-'+id).value,price:+$('#pr-'+id).value,compareAtPrice:$('#cp-'+id).value?+$('#cp-'+id).value:null,category:$('#ct-'+id).value,stock:+$('#st-'+id).value,
  sizes:$('#sz-'+id).value.split(',').map(x=>+x.trim()).filter(Boolean),
  description:$('#ds-'+id).value,colours:JSON.parse($('#co-'+id).value),active:$('#ac-'+id).checked})});
  toast('Product saved');await loadProducts(false)}catch(e){toast(e.message)}}
-async function addProduct(){try{await api('/api/admin/products',{method:'POST',body:JSON.stringify({name:$('#newName').value,price:+$('#newPrice').value})});adminHome('products')}catch(e){toast(e.message)}}
+async function cutoutImage(src){ // remove light background on canvas -> transparent webp dataURL
+ try{const img=new Image();img.crossOrigin='anonymous';
+  await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=src});
+  const scale=Math.min(1,900/img.naturalWidth),w=Math.round(img.naturalWidth*scale),h=Math.round(img.naturalHeight*scale);
+  const cv=document.createElement('canvas');cv.width=w;cv.height=h;const ctx=cv.getContext('2d');
+  ctx.drawImage(img,0,0,w,h);const im=ctx.getImageData(0,0,w,h),d=im.data;
+  const isBg=i=>{const r=d[i],g=d[i+1],b=d[i+2];return r>225&&g>225&&b>225&&Math.max(r,g,b)-Math.min(r,g,b)<28};
+  const seen=new Uint8Array(w*h),stack=[];
+  for(let x=0;x<w;x++){stack.push(x,(h-1)*w+x)}for(let y=0;y<h;y++){stack.push(y*w,y*w+w-1)}
+  while(stack.length){const pos=stack.pop();if(seen[pos])continue;seen[pos]=1;
+   if(!isBg(pos*4))continue;d[pos*4+3]=0;const x=pos%w,y=(pos/w)|0;
+   if(x>0)stack.push(pos-1);if(x<w-1)stack.push(pos+1);if(y>0)stack.push(pos-w);if(y<h-1)stack.push(pos+w)}
+  ctx.putImageData(im,0,0);return cv.toDataURL('image/webp',0.9);
+ }catch(e){return src}}
+async function deleteProduct(id,name){if(!confirm('Delete "'+name+'" from the store permanently?'))return;
+ try{await api('/api/admin/delete-product',{method:'POST',body:JSON.stringify({id})});
+  toast('Deleted '+name);await loadProducts(false);adminHome('products')}catch(e){toast(e.message)}}
+async function addProduct(){try{let img=$('#newImage').value.trim();
+ const file=$('#newImageFile').files[0];
+ if(file)img=await cutoutImage(URL.createObjectURL(file));
+ else if(img)img=await cutoutImage(img);
+ await api('/api/admin/products',{method:'POST',body:JSON.stringify({name:$('#newName').value,price:+$('#newPrice').value,
+ compareAtPrice:$('#newCompare').value?+$('#newCompare').value:null,stock:+$('#newStock').value||50,category:$('#newCat').value||'Sneakers',
+ sizes:$('#newSizes').value.split(',').map(x=>+x.trim()).filter(Boolean),description:$('#newDesc').value,
+ colours:[{name:$('#newColour').value||'Black',image:img,theme:'Panda'}]})});
+ toast('Product added');await loadProducts(false);adminHome('products')}catch(e){toast(e.message)}}
+async function searchVendoor(){const q=$('#vQuery').value.trim(),box=$('#vResults');
+ if(!q)return toast('Paste a Vendoor link/ID or type a name first');
+ box.innerHTML='<p class="sub2">Searching Vendoor…</p>';
+ try{const{results}=await api('/api/admin/vendoor-search',{method:'POST',body:JSON.stringify({query:q})});
+  window._vresults=results;
+  box.innerHTML=results.length?results.map((r,k)=>`<div class="vresult">
+   <img src="${r.image||''}" alt="">
+   <div class="vmeta"><b>${r.name}</b>${r.alreadyImported?' <span class="salebadge">already in store</span>':''}<br>
+   <span class="sub2">Vendoor #${r.vendoorId} · colours: ${r.colours.map(c=>c.name).join(', ')} · sizes ${r.sizes.join(', ')}</span><br>
+   <span class="sub2">Allowed price ${r.minPrice||'—'}–${r.maxPrice||'—'} EGP · buy ${r.buyPrice||'—'} · commission ${r.commission||'—'}</span>
+   <div class="row"><div><label>Your selling price EGP</label><input id="vp-${k}" type="number" value="${r.price}"></div>
+   <div><label>Price before (optional discount)</label><input id="vc-${k}" type="number" placeholder="e.g. 1200"></div></div></div>
+   <button class="btn" onclick="importOne(${k})">${r.alreadyImported?'Update from Vendoor':'Import'}</button></div>`).join('')
+  :'<p class="err">No Vendoor products match that name. Paste the exact product link/ID instead (e.g. https://aff.ven-door.com/product/6453).</p>';
+ }catch(e){box.innerHTML='<p class="err">'+e.message+'</p>'}}
+async function importOne(k){const r=(window._vresults||[])[k];if(!r)return;
+ toast('Importing + removing photo background…');
+ try{let image=null;
+  if(r.image)image=await cutoutImage('/api/admin/image-proxy?url='+encodeURIComponent(r.image));
+  const res=await api('/api/admin/import-vendoor-product',{method:'POST',body:JSON.stringify({vendoorId:r.vendoorId,image,
+  price:+$('#vp-'+k).value||undefined,compareAtPrice:$('#vc-'+k).value?+$('#vc-'+k).value:null})});
+  toast((res.updated?'Updated ':'Imported ')+res.product.name);await loadProducts(false);adminHome('products');
+ }catch(e){toast(e.message)}}
 async function remindCart(key){try{await api('/api/admin/cart-remind',{method:'POST',body:JSON.stringify({key})});toast('Reminder sent');adminHome('carts')}catch(e){toast(e.message)}}
 async function saveShipping(){const shipping=window._ship.map((r,i)=>({governorate:r.governorate,cost:+$('#ship-'+i).value}));
  try{await api('/api/admin/shipping',{method:'POST',body:JSON.stringify({shipping,freeShippingOver:+$('#freeOver').value,freeShippingEnabled:$('#freeEnabled').checked})});FREE_ENABLED=$('#freeEnabled').checked;FREE_OVER=+$('#freeOver').value;updateShip();toast('Shipping saved')}catch(e){toast(e.message)}}
+async function sendStatusEmails(){const all=$('#mailScope').value==='all';
+ const orderIds=[...document.querySelectorAll('.mailpick:checked')].map(c=>c.value);
+ if(!all&&!orderIds.length)return toast('Select at least one order/customer, or choose All');
+ try{const r=await api('/api/admin/send-status-email',{method:'POST',body:JSON.stringify({all,orderIds,status:$('#mailStatus').value})});
+  toast(r.note+' ('+r.count+')');adminHome('outbox')}catch(e){toast(e.message)}}
 async function importVendoor(){toast('Importing from Vendoor…');try{const r=await api('/api/admin/import-vendoor',{method:'POST',body:'{}'});toast('Fetched '+r.count+' Vendoor products')}catch(e){toast(e.message)}}
 /* init */
 async function loadProducts(first=true){let d;try{d=await api('/api/products');if(!d.products||!d.products.length)throw new Error('empty')}catch(e){if(!window.SEED_CATALOG)throw e;d={products:window.SEED_CATALOG.products,shipping:window.SEED_CATALOG.shipping,freeOver:window.SEED_CATALOG.freeShippingOver,freeShippingEnabled:window.SEED_CATALOG.freeShippingEnabled}}
@@ -872,6 +968,7 @@ async function loadProducts(first=true){let d;try{d=await api('/api/products');i
    new Promise(r=>setTimeout(r,2500))]).then(intro);
  setTimeout(intro,4000);
  if(location.hash==='#admin')openAdmin();
+ addEventListener('hashchange',()=>{if(location.hash==='#admin')openAdmin()});
  addEventListener('resize',()=>{fitGiant();positionPill()});
 })();
 </script></body></html>
