@@ -756,12 +756,16 @@ function updateCoTotals(){const sel=$('#govSel');if(!sel)return;
  const btn=$('#coBtn');if(btn&&!btn.disabled)btn.textContent=`Place order · ${money(sub+ship)} — cash on delivery`}
 
 let LOCATIONS=[];
-async function loadLocations(){if(LOCATIONS.length)return fillCities();try{const r=await api('/api/locations');LOCATIONS=r.governorates||[]}catch{LOCATIONS=[]}
+const GOV_ALIAS={cairo:1,'القاهرة':1,beheira:6,behira:6,'البحيرة':6,'north sinai':26,sinai:26,'شمال سيناء':26};
+const FALLBACK_CITIES={1:[{id:278,name:'المعادى'},{id:280,name:'مدينة نصر'},{id:283,name:'القاهرة الجديدة'},{id:288,name:'حلوان'},{id:289,name:'مصر الجديدة'},{id:279,name:'التجمع'}],6:[{id:31,name:'مركز دمنهور'},{id:32,name:'مركز كفر الدوار'},{id:38,name:'المحمودية'},{id:40,name:'مركز ايتاي البارود'}],26:[{id:145,name:'العريش'},{id:146,name:'شمال سيناء'}]};
+async function loadLocations(){if(!LOCATIONS.length){try{const r=await api('/api/locations');LOCATIONS=r.governorates||[]}catch{LOCATIONS=[]}}
  fillCities();updateCoTotals()}
-function fillCities(){const sel=$('#govSel'),cs=$('#citySel');if(!sel||!cs)return;const gid0=sel.selectedOptions[0]?.dataset.id;const g=LOCATIONS.find(x=>String(x.id)===String(gid0))||LOCATIONS.find(x=>x.name===sel.value);
- const gid=$('#govId');if(gid)gid.value=g?g.id:'';
- cs.innerHTML=g?g.cities.map(c=>`<option value="${c.name}" data-id="${c.id}">${c.name}</option>`).join(''):'<option value="">اختر المدينة…</option>';
- const cid=$('#cityId');if(cid)cid.value=cs.selectedOptions[0]?.dataset.id||'';
+function fillCities(){const sel=$('#govSel'),cs=$('#citySel');if(!sel||!cs)return;const gid0=sel.selectedOptions[0]?.dataset.id||GOV_ALIAS[String(sel.value).trim().toLowerCase()]||GOV_ALIAS[String(sel.value).trim()];
+ const g=LOCATIONS.find(x=>String(x.id)===String(gid0))||LOCATIONS.find(x=>x.name===sel.value);
+ const cities=(g&&g.cities&&g.cities.length)?g.cities:(FALLBACK_CITIES[gid0]||[]);
+ const gid=$('#govId');if(gid)gid.value=g?g.id:(gid0||'');
+ cs.innerHTML='<option value="">اختر المدينة…</option>'+cities.map(c=>`<option value="${c.name}" data-id="${c.id}">${c.name}</option>`).join('');
+ const cid=$('#cityId');if(cid)cid.value='';
  cs.onchange=()=>{const cid2=$('#cityId');if(cid2)cid2.value=cs.selectedOptions[0]?.dataset.id||''}}
 
 function openCheckout(anim='fwd'){if(!cart.length)return openCart(anim);
