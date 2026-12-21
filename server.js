@@ -284,7 +284,7 @@ async function vendoorForward(order){
     const vProducts=[];
     for(const i of order.items){
       if(!i.vendoorId)return{forwarded:false,reason:'Product not linked to Vendoor: '+i.name};
-      let raw;try{raw=await vendoorDetail(i.vendoorId)}
+      let raw;try{raw=await vendoorRawProduct(i.vendoorId)}
       catch(e){return{forwarded:false,reason:'Vendoor variant check failed for '+i.name+': '+(e.message||e)}}
       const r=resolveVendoorVariant(raw,i.colour,i.vendoorColour||i.colourAr,i.size);
       if(!r.ok)return{forwarded:false,reason:i.name+': '+r.reason};
@@ -356,6 +356,7 @@ function parseVendoorVariants(raw){
  if(Array.isArray(v))for(const e of v){if(!e||typeof e!=='object')continue;
    add(e.color||e.colour||e.name||e['اللون'],e.sizes||e.size||e['المقاس']||e.options||e.values)}
  else if(v&&typeof v==='object')for(const[k,val]of Object.entries(v))add(k,val);
+ if(!Object.keys(out).length&&raw&&raw.sizes){const flat=[];const walk=x=>{if(Array.isArray(x))x.forEach(walk);else if(x!=null)flat.push(String(x))};walk(raw.sizes);if(flat.length)out['']=[...new Set(flat)]}
  return out}
 function colourCandidates(colourEn,colourAr){
  const cands=new Set();
@@ -375,6 +376,7 @@ function colourCandidates(colourEn,colourAr){
 function resolveVendoorVariant(raw,colourEn,colourAr,size){
  const vars=parseVendoorVariants(raw);const keys=Object.keys(vars);
  if(!keys.length)return{ok:false,reason:'Vendoor product has no variants',available:[]};
+ if(keys.length===1&&keys[0]===''){const sizes=vars['']||[];const want=String(size).trim();const exact=sizes.find(x=>String(x).trim()===want)||sizes.find(x=>(String(x).match(/\d+/)||[])[0]===want);if(sizes.length&&!exact)return{ok:false,reason:'Vendoor size '+want+' not available (available: '+[...new Set(sizes)].join(', ')+')',sizes};return{ok:true,colour:colourAr||colourEn,size:exact||want,sizes}}
  const cands=colourCandidates(colourEn,colourAr);
  let key=keys.find(k=>cands.has(normColour(k)));
  if(!key){ // partial containment, longest key first (compound keys)
@@ -391,12 +393,12 @@ async function vendoorVariantTable(){
  if(variantCache.data&&Date.now()-variantCache.at<300000)return variantCache.data;
  const m=await mergedProducts();const table=[];
  for(const p of m.products){if(!p.vendoorId)continue;
-  try{const raw=await vendoorDetail(p.vendoorId);const vars=parseVendoorVariants(raw);
+  try{const raw=await vendoorRawProduct(p.vendoorId);const vars=parseVendoorVariants(raw);
    const rows=[];
    for(const c of(p.colours||[])){const sizes=(c.sizes&&c.sizes.length?c.sizes:p.sizes)||[];
      for(const sz of sizes){const r=resolveVendoorVariant(raw,c.name,c.colourAr,sz);
        rows.push({colour:c.name,size:sz,ok:r.ok,vendoorColour:r.colour||null,vendoorSize:r.size||null,...(r.ok?{}:{reason:r.reason})})}}
-   table.push({vendoorId:p.vendoorId,name:p.name,rawKeys:Object.keys(raw||{}),variantFields:Object.fromEntries(Object.entries(raw||{}).filter(([k])=>/variant|color|colour|size|attribute|option|stock/i.test(k)).map(([k,v])=>[k,JSON.stringify(v).slice(0,600)])),variants:vars,rows,
+   table.push({vendoorId:p.vendoorId,name:p.name,rawKeys:Object.keys(raw||{}),variants:vars,rows,
      matched:rows.filter(r=>r.ok).length,total:rows.length});
   }catch(e){table.push({vendoorId:p.vendoorId,name:p.name,error:String(e.message||e),rows:[],matched:0,total:0})}}
  variantCache={at:Date.now(),data:table};return table}
@@ -438,6 +440,18 @@ async function vendoorDetail(id){const{r,j}=await vFetch('/api/product/'+id);
   const raw=j.data?.product||j.data||null;
   if(!raw||!raw.id)throw new Error('Vendoor product '+id+' not found');
   return raw}
+let vCatalogById={at:0,map:null};
+async function vendoorCatalogById(){
+ if(vCatalogById.map&&Date.now()-vCatalogById.at<600000)return vCatalogById.map;
+ const list=await vendoorImport();const map=new Map();
+ for(const pr of list)if(pr&&pr.id)map.set(+pr.id,pr);
+ vCatalogById={at:Date.now(),map};return map}
+async function vendoorRawProduct(id){
+ const raw=await vendoorDetail(id);
+ if(Object.keys(parseVendoorVariants(raw)).some(k=>k))return raw;
+ try{const map=await vendoorCatalogById();const cat=map.get(+id);
+   if(cat)return{...cat,...raw,variants:cat.variants||raw.variants,sizes:raw.sizes||cat.sizes}}catch(e){}
+ return raw}
 async function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','SAMEORIGIN');
   res.setHeader('Referrer-Policy','same-origin');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
@@ -570,14 +584,14 @@ async function handler(req,res){
         const b=await body(req),q=String(b.query||'').trim();if(!q)return send(res,400,{error:'Paste a Vendoor link/ID or type a product name'});
         const idm=q.match(/product\/(\d+)/)||q.match(/^(\d+)$/);
         let raws=[];
-        if(idm)raws=[await vendoorDetail(idm[1])];
+        if(idm)raws=[await vendoorRawProduct(idm[1])];
         else raws=await vendoorSearchByName(q.toLowerCase());
         const results=raws.map(r=>normalizeVendoor(r)).map(r=>({...r,alreadyImported:db.products.some(x=>x.vendoorId===r.vendoorId)}));
         return send(res,200,{results})}catch(e){return send(res,502,{error:String(e.message||e)})}}
       if(p==='/api/admin/import-vendoor-product'&&req.method==='POST'){try{
         if(!vConfigured())return send(res,400,{error:vMissingMsg()});
         const b=await body(req);if(!b.vendoorId)return send(res,400,{error:'vendoorId required'});
-        const raw=await vendoorDetail(b.vendoorId);
+        const raw=await vendoorRawProduct(b.vendoorId);
         const norm=normalizeVendoor(raw,{price:b.price,compareAtPrice:b.compareAtPrice,category:b.category});
         if(Array.isArray(b.images))norm.colours.forEach((c,i)=>{const im=b.images[i]||b.images[0];
           if(im&&/^data:image\/(png|webp|jpeg);base64,/.test(im)&&im.length<1800000)c.image=im});
