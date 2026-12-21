@@ -1,0 +1,221 @@
+// Mohamed Reda Sneakers — zero-dependency backend (Node built-ins only)
+// Run: node server.js  -> http://localhost:3000
+// Env (see .env.example): PORT, ADMIN_EMAIL, ADMIN_PASSWORD_HASH, RESEND_API_KEY,
+// ORDER_EMAIL_TO, ORDER_EMAIL_FROM, VENDOOR_BASE_URL, VENDOOR_EMAIL, VENDOOR_PASSWORD, VENDOOR_API_TOKEN
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
+const ROOT=__dirname;let DBF=path.join(ROOT,'data','db.json');const PORT=process.env.PORT||3000;
+if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t))fs.copyFileSync(DBF,t);DBF=t}catch(e){}}
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.md':'text/plain; charset=utf-8'};
+let db=JSON.parse(fs.readFileSync(DBF,'utf8'));
+const save=()=>{try{const t=DBF+'.tmp';fs.writeFileSync(t,JSON.stringify(db,null,2));fs.renameSync(t,DBF)}catch(e){console.error('save failed (use Supabase for persistence)',e.message)}};
+const uid=()=>crypto.randomBytes(8).toString('hex');
+const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
+const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
+const sessions=new Map(); // token -> {userId, admin}
+const rate=new Map();
+function limited(ip,key,max,win){const k=ip+key,now=Date.now(),a=(rate.get(k)||[]).filter(t=>now-t<win);a.push(now);rate.set(k,a);return a.length>max}
+function send(res,code,obj,headers={}){const b=Buffer.from(JSON.stringify(obj));res.writeHead(code,{'Content-Type':'application/json','Content-Length':b.length,...headers});res.end(b)}
+function body(req){return new Promise(r=>{let d='';req.on('data',c=>{d+=c;if(d.length>2e6)req.destroy()});req.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch{r({})}})})}
+function auth(req){const c=req.headers.cookie||'',m=c.match(/sid=([a-f0-9]+)/);return m?sessions.get(m[1]):null}
+function setSid(res,s){const t=crypto.randomBytes(24).toString('hex');sessions.set(t,s);return {'Set-Cookie':`sid=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7*86400}`}}
+const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,phone:u.phone||''}:null;
+const ADMIN_EMAIL=(process.env.ADMIN_EMAIL||'iaomn8406@gmail.com').toLowerCase();
+const ADMIN_HASH=process.env.ADMIN_PASSWORD_HASH||db.admin.passwordHash;
+
+// ---- Email (Resend if configured, else stored in outbox for admin) ----
+async function email(to,subject,html){
+  const rec={id:uid(),to,subject,html,at:new Date().toISOString(),sent:false};
+  if(process.env.RESEND_API_KEY&&to){
+    try{const r=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.ORDER_EMAIL_FROM||'Sneakers <orders@example.com>',to:[to],subject,html})});
+      rec.sent=r.ok;rec.status=r.status;}catch(e){rec.error=String(e.message||e)}
+  }
+  db.outbox.push(rec);save();return rec;
+}
+const money=n=>n.toLocaleString('en-EG')+' EGP';
+function orderEmailHtml(o,title){return `<div style="font-family:Arial"><h2>${title}</h2><p>Order <b>${o.code}</b> — ${o.status}</p><ul>${o.items.map(i=>`<li>${i.name} — ${i.colour} — size ${i.size} × ${i.qty} — ${money(i.price*i.qty)}</li>`).join('')}</ul><p>Subtotal ${money(o.subtotal)} · Shipping ${money(o.shipping)} · <b>Total ${money(o.total)} (Cash on delivery)</b></p><p>${o.customer.name} · ${o.customer.phone} · ${o.customer.governorate} — ${o.customer.address}</p></div>`}
+
+// ---- Vendoor integration (Atlas pattern; active only when env configured) ----
+let vendoorToken=process.env.VENDOOR_API_TOKEN||null;
+const VB=()=>(process.env.VENDOOR_BASE_URL||'https://aff.ven-door.com').replace(/\/$/,'');
+const vConfigured=()=>!!(process.env.VENDOOR_API_TOKEN||(process.env.VENDOOR_EMAIL&&process.env.VENDOOR_PASSWORD));
+async function vendoorLogin(){
+  if(vendoorToken)return vendoorToken;
+  if(!process.env.VENDOOR_EMAIL||!process.env.VENDOOR_PASSWORD)return null;
+  const r=await fetch(VB()+'/api/easy/orders/login',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json',lang:'ar'},body:JSON.stringify({email:process.env.VENDOOR_EMAIL,password:process.env.VENDOOR_PASSWORD})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok||j.status===0)throw new Error('Vendoor login failed');
+  vendoorToken=j.data?.api_token||j.data?.token;return vendoorToken;
+}
+async function vFetch(path,opts={},retry=true){
+  const tok=await vendoorLogin();if(!tok)throw new Error('Vendoor credentials not configured');
+  const r=await fetch(VB()+path,{...opts,headers:{Authorization:'Bearer '+tok,Accept:'application/json',lang:'ar','Content-Type':'application/json',...(opts.headers||{})}});
+  const j=await r.json().catch(()=>({}));
+  if((r.status===401||/unauthenticated/i.test(j.msg||''))&&retry&&!process.env.VENDOOR_API_TOKEN){vendoorToken=null;return vFetch(path,opts,false)}
+  return{r,j};
+}
+async function vendoorLocations(){ // public endpoint: governorates + cities + live shipping
+  const r=await fetch(VB()+'/api/easy/orders/cities',{headers:{Accept:'application/json',lang:'ar'}});
+  const j=await r.json().catch(()=>({}));return j.data||j;
+}
+async function vendoorForward(order){
+  try{
+    if(process.env.VENDOOR_DRY_RUN==='1')return{forwarded:false,reason:'dry-run'};
+    if(!vConfigured())return{forwarded:false,reason:'Vendoor env not configured — order queued, use admin Re-forward after setup'};
+    // resolve governorate/city IDs live (names matched, Arabic or English)
+    let govId=order.customer.governorateId||'',cityId=order.customer.cityId||'';
+    try{const loc=await vendoorLocations();const govs=Array.isArray(loc)?loc:(loc.governorates||loc.cities||[]);
+      const g=govs.find(x=>[x.name,x.name_en].includes(order.customer.governorate));
+      if(g){govId=g.id;const c=(g.city||[]).find(x=>[x.name,x.name_en].includes(order.customer.area));if(c)cityId=c.id;}}catch{}
+    const payload={name:order.customer.name,phone:order.customer.phone,another_phone:order.customer.phone2||order.customer.phone,
+      governorate:govId,city:cityId,address:[order.customer.address,order.customer.area].filter(Boolean).join(' — '),
+      modrator:'Mohamed Reda Sneakers',facebook_name:'',facebook_link:'',notes:order.customer.notes||'',
+      shipping_cost:order.shipping,shipping_date:new Date().toISOString().slice(0,10),
+      products:order.items.map(i=>({id:i.vendoorId,quantity:i.qty,price:i.price,attributes:{color:i.colourAr||i.colour,size:String(i.size)}}))};
+    for(let attempt=0;attempt<8;attempt++){
+      const{r,j}=await vFetch('/api/create/order',{method:'POST',body:JSON.stringify(payload)});
+      if(r.ok&&j.status!==0)return{forwarded:true,ref:j.data?.random_number||j.data?.order_code||j.data?.id||null};
+      const m=String(j.msg||j.message||'').match(/undefined (?:array key|index) "([^"]+)"/i);
+      if(m&&!(m[1] in payload)){payload[m[1]]='';continue}
+      return{forwarded:false,reason:'Vendoor: '+(j.msg||r.status)};
+    }
+    return{forwarded:false,reason:'Vendoor retry exhausted'};
+  }catch(e){return{forwarded:false,reason:String(e.message||e)}}
+}
+async function vendoorImport(){
+  const cats=await vFetch('/api/categories');const list=cats.j.data?.categories||[];
+  const all=[];
+  for(const c of list){for(let page=1;page<=20;page++){const{r,j}=await vFetch(`/api/products?category_id=${c.id}&page=${page}`);
+    const prods=j.data?.products||[];all.push(...prods);if(!j.data?.more||!prods.length)break;}}
+  return all;
+}
+const server=http.createServer(async(req,res)=>{
+  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','SAMEORIGIN');
+  res.setHeader('Referrer-Policy','same-origin');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+  const u=new URL(req.url,'http://x'),p=u.pathname,ip=req.socket.remoteAddress||'';
+  try{
+  if(p.startsWith('/api/')){
+    if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
+    const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
+    if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
+    if(p==='/api/products'&&req.method==='GET')return send(res,200,{products:db.products.filter(x=>x.active),shipping:db.shipping,freeOver:db.freeShippingOver});
+    if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver});
+    // tracking (customer journey)
+    if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
+    // cart sync -> abandoned carts
+    if(p==='/api/cart'&&req.method==='POST'){const b=await body(req);const key=me?me.email:String(b.session||'anon');
+      const ex=db.carts.find(c=>c.key===key);const rec={key,email:me?me.email:(b.email||null),items:Array.isArray(b.items)?b.items:[],total:+b.total||0,updatedAt:new Date().toISOString(),reminded:false};
+      if(ex)Object.assign(ex,rec);else db.carts.push(rec);save();return send(res,200,{ok:true})}
+    // auth
+    if(p==='/api/auth/register'&&req.method==='POST'){const b=await body(req);const email=String(b.email||'').toLowerCase().trim();
+      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||String(b.password||'').length<6||!b.name)return send(res,400,{error:'Name, valid email and password (6+) required'});
+      if(db.users.some(x=>x.email===email))return send(res,409,{error:'Account already exists — sign in'});
+      const user={id:uid(),name:String(b.name).slice(0,80),email,phone:String(b.phone||''),pass:hashPw(b.password),createdAt:new Date().toISOString()};
+      db.users.push(user);save();return send(res,200,{user:pubUser(user)},setSid(res,{userId:user.id}))}
+    if(p==='/api/auth/login'&&req.method==='POST'){const b=await body(req);const email=String(b.email||'').toLowerCase().trim();
+      if(limited(ip,'login',10,300000))return send(res,429,{error:'Too many attempts'});
+      const user=db.users.find(x=>x.email===email);
+      if(!user||!checkPw(String(b.password||''),user.pass))return send(res,401,{error:'Wrong email or password'});
+      return send(res,200,{user:pubUser(user)},setSid(res,{userId:user.id}))}
+    if(p==='/api/auth/me')return send(res,200,{user:pubUser(me),admin:isAdmin});
+    if(p==='/api/auth/logout'&&req.method==='POST'){const m=(req.headers.cookie||'').match(/sid=([a-f0-9]+)/);if(m)sessions.delete(m[1]);return send(res,200,{ok:true},{'Set-Cookie':'sid=; HttpOnly; Path=/; Max-Age=0'})}
+    // orders — account required, idempotent, stock-checked, saved BEFORE Vendoor/email
+    if(p==='/api/orders'&&req.method==='POST'){
+      if(!me)return send(res,401,{error:'Sign in required to order'});
+      const b=await body(req),idem=String(b.idempotencyKey||'');
+      if(idem){const dup=db.orders.find(o=>o.idempotencyKey===idem&&o.userId===me.id);if(dup)return send(res,200,{order:dup,duplicate:true})}
+      const c=b.customer||{};
+      if(!c.name||!/^01[0-9]{9}$/.test(String(c.phone||''))||!c.governorate||!c.address)return send(res,400,{error:'Name, Egyptian mobile (01xxxxxxxxx), governorate and address required'});
+      if(c.phone2&&c.phone2===c.phone)return send(res,400,{error:'Second phone must differ'});
+      if(!Array.isArray(b.items)||!b.items.length)return send(res,400,{error:'Cart is empty'});
+      const items=[];let subtotal=0;
+      for(const it of b.items){const prod=db.products.find(x=>x.id===it.productId&&x.active);
+        if(!prod)return send(res,400,{error:'Unknown product'});
+        if(!prod.sizes.includes(+it.size))return send(res,400,{error:`Size ${it.size} unavailable for ${prod.name}`});
+        const col=prod.colours.find(x=>x.name===it.colour);if(!col)return send(res,400,{error:'Colour unavailable'});
+        if(col.sizes&&!col.sizes.includes(+it.size))return send(res,400,{error:`${prod.name} ${col.name} not available in size ${it.size}`});
+        const qty=Math.min(10,Math.max(1,+it.qty||1));
+        if((prod.stock??999)<qty)return send(res,409,{error:`${prod.name} out of stock`});
+        items.push({productId:prod.id,vendoorId:prod.vendoorId||null,name:prod.name,colour:col.name,size:+it.size,qty,price:prod.price});subtotal+=prod.price*qty;}
+      const shipRow=db.shipping.find(x=>x.governorate===c.governorate);
+      const shipping=subtotal>=db.freeShippingOver?0:(shipRow&&shipRow.cost>0?shipRow.cost:db.defaultShipping); // Vendoor live shipping_cost where set (Cairo 45, Beheira 50); 0 in Vendoor = editable default base
+      const order={id:uid(),code:'SNK-'+crypto.randomBytes(3).toString('hex').toUpperCase(),idempotencyKey:idem||uid(),userId:me.id,
+        customer:{name:String(c.name).slice(0,80),phone:c.phone,phone2:c.phone2||'',email:me.email,governorate:c.governorate,area:c.area||'',address:String(c.address).slice(0,300),notes:c.notes||''},
+        items,subtotal,shipping,total:subtotal+shipping,status:'new',vendoor:{forwarded:false},createdAt:new Date().toISOString(),history:[{status:'new',at:new Date().toISOString()}]};
+      items.forEach(i=>{const prod=db.products.find(x=>x.id===i.productId);if(prod.stock!=null)prod.stock-=i.qty});
+      db.orders.push(order);
+      const cart=db.carts.find(x=>x.key===me.email);if(cart){cart.items=[];cart.total=0}
+      save(); // saved first — email/Vendoor failure can never duplicate or lose the order
+      order.vendoor=await vendoorForward(order);save();
+      await email(me.email,`Order ${order.code} confirmed — Sneakers`,orderEmailHtml(order,'Thanks! Your order is confirmed'));
+      if(process.env.ORDER_EMAIL_TO)await email(process.env.ORDER_EMAIL_TO,`New order ${order.code} — ${money(order.total)}`,orderEmailHtml(order,'New order'));
+      return send(res,201,{order});
+    }
+    if(p==='/api/my/orders'&&req.method==='GET'){if(!me)return send(res,401,{error:'Sign in required'});return send(res,200,{orders:db.orders.filter(o=>o.userId===me.id).reverse()})}
+    if(p==='/api/track-order'&&req.method==='GET'){const code=u.searchParams.get('code'),last4=u.searchParams.get('phone');
+      const o=db.orders.find(x=>x.code===code&&x.customer.phone.endsWith(last4||'****'));
+      if(!o)return send(res,404,{error:'Order not found'});return send(res,200,{code:o.code,status:o.status,total:o.total,createdAt:o.createdAt,history:o.history})}
+    if(p==='/api/newsletter'&&req.method==='POST'){const b=await body(req);const e=String(b.email||'').toLowerCase();
+      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))return send(res,400,{error:'Valid email required'});
+      if(!db.newsletter.includes(e))db.newsletter.push(e);save();return send(res,200,{ok:true})}
+    if(p==='/api/contact'&&req.method==='POST'){const b=await body(req);db.messages.push({id:uid(),name:b.name,email:b.email,message:String(b.message||'').slice(0,2000),at:new Date().toISOString()});save();
+      if(process.env.ORDER_EMAIL_TO)await email(process.env.ORDER_EMAIL_TO,'Contact form — Sneakers',`<p>${b.name} (${b.email})</p><p>${String(b.message||'')}</p>`);
+      return send(res,200,{ok:true})}
+    // ---- admin ----
+    if(p==='/api/admin/login'&&req.method==='POST'){const b=await body(req);
+      if(limited(ip,'adminlogin',10,300000))return send(res,429,{error:'Too many attempts'});
+      if(String(b.email||'').toLowerCase().trim()!==ADMIN_EMAIL||!checkPw(String(b.password||''),ADMIN_HASH))return send(res,401,{error:'Wrong admin credentials'});
+      return send(res,200,{ok:true},setSid(res,{admin:true}))}
+    if(p.startsWith('/api/admin/')){
+      if(!isAdmin)return send(res,401,{error:'Admin sign in required'});
+      if(p==='/api/admin/overview')return send(res,200,{orders:db.orders.length,revenue:db.orders.filter(o=>o.status!=='cancelled').reduce((a,o)=>a+o.total,0),
+        customers:db.users.length,products:db.products.filter(x=>x.active).length,
+        abandoned:db.carts.filter(c=>c.items.length).length,events:db.events.length,
+        recentOrders:[...db.orders].reverse().slice(0,10),vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
+      if(p==='/api/admin/orders')return send(res,200,{orders:[...db.orders].reverse()});
+      if(p==='/api/admin/order-status'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);
+        if(!o)return send(res,404,{error:'Order not found'});
+        const allowed=['new','confirmed','preparing','shipped','delivered','cancelled'];
+        if(!allowed.includes(b.status))return send(res,400,{error:'Bad status'});
+        if(b.status==='cancelled'&&o.status!=='cancelled')o.items.forEach(i=>{const prod=db.products.find(x=>x.id===i.productId);if(prod&&prod.stock!=null)prod.stock+=i.qty});
+        o.status=b.status;o.history.push({status:b.status,at:new Date().toISOString()});save();
+        const titles={confirmed:'Your order is confirmed',preparing:'Your order is being prepared',shipped:'Your order is on its way',delivered:'Delivered — enjoy your sneakers!',cancelled:'Your order was cancelled'};
+        if(titles[b.status])await email(o.customer.email,`Order ${o.code}: ${b.status}`,orderEmailHtml(o,titles[b.status]));
+        return send(res,200,{order:o})}
+      if(p==='/api/admin/reforward'&&req.method==='POST'){const b=await body(req);const o=db.orders.find(x=>x.id===b.id);if(!o)return send(res,404,{error:'Not found'});
+        o.vendoor=await vendoorForward(o);save();return send(res,200,{order:o})}
+      if(p==='/api/admin/products'&&req.method==='GET')return send(res,200,{products:db.products});
+      if(p==='/api/admin/products'&&req.method==='POST'){const b=await body(req);
+        if(b.id){const prod=db.products.find(x=>x.id===b.id);if(!prod)return send(res,404,{error:'Not found'});
+          ['name','price','stock','active','sizes','colours','description','category','vendoorId'].forEach(k=>{if(b[k]!==undefined)prod[k]=b[k]});save();return send(res,200,{product:prod})}
+        if(!b.name||!b.price)return send(res,400,{error:'Name and price required'});
+        const prod={id:uid(),name:b.name,price:+b.price,stock:b.stock??50,active:true,sizes:b.sizes||[41,42,43,44,45],colours:b.colours||[],description:b.description||'',category:b.category||'Sneakers',vendoorId:b.vendoorId||null};
+        db.products.push(prod);save();return send(res,201,{product:prod})}
+      if(p==='/api/admin/import-vendoor'&&req.method==='POST'){try{const list=await vendoorImport();
+        return send(res,200,{ok:true,count:Array.isArray(list)?list.length:0,note:'Fetched from Vendoor. Map/activate items in Products.',sample:Array.isArray(list)?list.slice(0,3):list})}
+        catch(e){return send(res,502,{error:String(e.message||e)})}}
+      if(p==='/api/admin/customers')return send(res,200,{customers:db.users.map(pubUser),newsletter:db.newsletter});
+      if(p==='/api/admin/carts')return send(res,200,{carts:db.carts.filter(c=>c.items.length)});
+      if(p==='/api/admin/cart-remind'&&req.method==='POST'){const b=await body(req);const c=db.carts.find(x=>x.key===b.key);
+        if(!c||!c.email)return send(res,400,{error:'No email for this cart'});
+        await email(c.email,'You left sneakers in your bag',`<p>Your bag (${money(c.total)}) is waiting.</p><ul>${c.items.map(i=>`<li>${i.name||i.productId} × ${i.qty}</li>`).join('')}</ul>`);
+        c.reminded=true;save();return send(res,200,{ok:true})}
+      if(p==='/api/admin/events')return send(res,200,{events:[...db.events].reverse().slice(0,300)});
+      if(p==='/api/admin/shipping'&&req.method==='POST'){const b=await body(req);
+        if(Array.isArray(b.shipping))db.shipping=b.shipping;if(b.freeShippingOver!=null)db.freeShippingOver=+b.freeShippingOver;if(b.defaultShipping!=null)db.defaultShipping=+b.defaultShipping;
+        save();return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver})}
+      if(p==='/api/admin/outbox')return send(res,200,{outbox:[...db.outbox].reverse().slice(0,100)});
+      if(p==='/api/admin/messages')return send(res,200,{messages:[...db.messages].reverse()});
+    }
+    return send(res,404,{error:'Not found'});
+  }
+  // static
+  let fp=path.join(ROOT,p==='/'?'index.html':decodeURIComponent(p));
+  if(!fp.startsWith(ROOT)||fp.includes(path.join('data','db.json'))||path.basename(fp)==='server.js')return send(res,404,{error:'Not found'});
+  fs.readFile(fp,(err,data)=>{if(err){ // SPA fallback for /admin etc
+      return fs.readFile(path.join(ROOT,'index.html'),(e2,d2)=>{res.writeHead(200,{'Content-Type':MIME['.html']});res.end(d2)})}
+    const type=MIME[path.extname(fp)]||'application/octet-stream';
+    if((req.headers['accept-encoding']||'').includes('gzip')&&data.length>2048){const gz=zlib.gzipSync(data);res.writeHead(200,{'Content-Type':type,'Content-Encoding':'gzip','Cache-Control':'public, max-age=3600'});return res.end(gz)}
+    res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=3600'});res.end(data)});
+  }catch(e){send(res,500,{error:String(e.message||e)})}
+});
+server.listen(PORT,()=>console.log('Sneakers store http://localhost:'+PORT));
