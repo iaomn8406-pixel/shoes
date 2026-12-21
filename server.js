@@ -3,11 +3,22 @@
 // Env (see .env.example): PORT, ADMIN_EMAIL, ADMIN_PASSWORD_HASH, RESEND_API_KEY,
 // ORDER_EMAIL_TO, ORDER_EMAIL_FROM, VENDOOR_BASE_URL, VENDOOR_EMAIL, VENDOOR_PASSWORD, VENDOOR_API_TOKEN
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto'),zlib=require('zlib');
-const ROOT=__dirname;let DBF=path.join(ROOT,'data','db.json');const PORT=process.env.PORT||3000;
-if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t))fs.copyFileSync(DBF,t);DBF=t}catch(e){}}
+const ROOT=__dirname,PORT=process.env.PORT||3000;let DBF=path.join(ROOT,'data','db.json');
+const SEED=require('./seed.js');
+if(process.env.VERCEL){try{const t='/tmp/shoes-db.json';if(!fs.existsSync(t)&&fs.existsSync(DBF))fs.copyFileSync(DBF,t);if(fs.existsSync(t))DBF=t}catch(e){}}
 const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.ico':'image/x-icon','.md':'text/plain; charset=utf-8'};
-let db=JSON.parse(fs.readFileSync(DBF,'utf8'));
-const save=()=>{try{const t=DBF+'.tmp';fs.writeFileSync(t,JSON.stringify(db,null,2));fs.renameSync(t,DBF)}catch(e){console.error('save failed (use Supabase for persistence)',e.message)}};
+function seedDb(){return{admin:{email:process.env.ADMIN_EMAIL||'',passwordHash:process.env.ADMIN_PASSWORD_HASH||''},products:JSON.parse(JSON.stringify(SEED.products)),users:[],orders:[],carts:[],events:[],outbox:[],messages:[],newsletter:[],shipping:SEED.shipping,defaultShipping:SEED.defaultShipping,freeShippingOver:SEED.freeShippingOver}}
+let db;try{db=JSON.parse(fs.readFileSync(DBF,'utf8'));if(!db.products||!db.products.length)throw new Error('empty')}catch(e){db=seedDb()}
+for(const k of['users','orders','carts','events','outbox','messages','newsletter'])if(!Array.isArray(db[k]))db[k]=[];
+if(!db.shipping)db.shipping=SEED.shipping;if(db.freeShippingOver==null)db.freeShippingOver=SEED.freeShippingOver;
+const save=()=>{try{fs.mkdirSync(path.dirname(DBF),{recursive:true});const t=DBF+'.tmp';fs.writeFileSync(t,JSON.stringify(db,null,2));fs.renameSync(t,DBF)}catch(e){console.error('save failed (set Supabase env for persistence)',e.message)}};
+// Optional Supabase catalogue read: used only when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set.
+async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;if(!url||!key)return null;
+ try{const h={apikey:key,Authorization:'Bearer '+key};const[pr,sr]=await Promise.all([fetch(url+'/rest/v1/products?select=*&active=eq.true&order=sort_order',{headers:h}),fetch(url+'/rest/v1/shipping_rates?select=*',{headers:h})]);
+ if(!pr.ok)return null;const rows=await pr.json();if(!rows.length)return null;
+ const products=rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[]}));
+ let shipping=db.shipping;if(sr.ok){const srows=await sr.json();if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}
+ return{products,shipping,freeOver:db.freeShippingOver,source:'supabase'}}catch(e){return null}}
 const uid=()=>crypto.randomBytes(8).toString('hex');
 const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
 const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
@@ -20,7 +31,7 @@ function auth(req){const c=req.headers.cookie||'',m=c.match(/sid=([a-f0-9]+)/);r
 function setSid(res,s){const t=crypto.randomBytes(24).toString('hex');sessions.set(t,s);return {'Set-Cookie':`sid=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7*86400}`}}
 const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,phone:u.phone||''}:null;
 const ADMIN_EMAIL=(process.env.ADMIN_EMAIL||'iaomn8406@gmail.com').toLowerCase();
-const ADMIN_HASH=process.env.ADMIN_PASSWORD_HASH||db.admin.passwordHash;
+const ADMIN_HASH=process.env.ADMIN_PASSWORD_HASH||(db.admin&&db.admin.passwordHash)||'';
 
 // ---- Email (Resend if configured, else stored in outbox for admin) ----
 async function email(to,subject,html){
@@ -88,7 +99,7 @@ async function vendoorImport(){
     const prods=j.data?.products||[];all.push(...prods);if(!j.data?.more||!prods.length)break;}}
   return all;
 }
-const server=http.createServer(async(req,res)=>{
+async function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','SAMEORIGIN');
   res.setHeader('Referrer-Policy','same-origin');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   const u=new URL(req.url,'http://x'),p=u.pathname,ip=req.socket.remoteAddress||'';
@@ -97,7 +108,7 @@ const server=http.createServer(async(req,res)=>{
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
     if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
-    if(p==='/api/products'&&req.method==='GET')return send(res,200,{products:db.products.filter(x=>x.active),shipping:db.shipping,freeOver:db.freeShippingOver});
+    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:db.products.filter(x=>x.active),shipping:db.shipping,freeOver:db.freeShippingOver,source:'seed'})}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver});
     // tracking (customer journey)
     if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
@@ -210,12 +221,14 @@ const server=http.createServer(async(req,res)=>{
   }
   // static
   let fp=path.join(ROOT,p==='/'?'index.html':decodeURIComponent(p));
-  if(!fp.startsWith(ROOT)||fp.includes(path.join('data','db.json'))||path.basename(fp)==='server.js')return send(res,404,{error:'Not found'});
+  if(!fp.startsWith(ROOT)||fp.includes(path.join('data','db.json'))||['server.js','seed.js'].includes(path.basename(fp)))return send(res,404,{error:'Not found'});
   fs.readFile(fp,(err,data)=>{if(err){ // SPA fallback for /admin etc
       return fs.readFile(path.join(ROOT,'index.html'),(e2,d2)=>{res.writeHead(200,{'Content-Type':MIME['.html']});res.end(d2)})}
     const type=MIME[path.extname(fp)]||'application/octet-stream';
     if((req.headers['accept-encoding']||'').includes('gzip')&&data.length>2048){const gz=zlib.gzipSync(data);res.writeHead(200,{'Content-Type':type,'Content-Encoding':'gzip','Cache-Control':'public, max-age=3600'});return res.end(gz)}
     res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=3600'});res.end(data)});
   }catch(e){send(res,500,{error:String(e.message||e)})}
-});
-server.listen(PORT,()=>console.log('Sneakers store http://localhost:'+PORT));
+}
+const server=http.createServer(handler);
+if(require.main===module)server.listen(PORT,()=>console.log('Sneakers store http://localhost:'+PORT));
+module.exports=handler;module.exports.server=server;

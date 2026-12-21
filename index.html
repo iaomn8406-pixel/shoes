@@ -217,6 +217,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:9px 8px;b
 <div class="overlay" id="ov"><div class="sheet"><button class="close" onclick="closeOv()">×</button><div id="ovBody"></div></div></div>
 <div class="toast" id="toast"></div>
 
+<script src="products-seed.js"></script>
 <script>
 const THEMES={
 Glacier:{bgA:'#9AA8BD',bgB:'#E2E8F1',bgDeep:'#6F7F99',glow:'#F2F6FB',ink:'#1E2A44',sub:'#3E4E6A',esp:'#1E2A44',gold:'#A9C3E6',burnt:'#5E7690',tip:'#7FA6D6',pale:'#EEF2F8',sh:'#1E2A44',disc:'#EAF0F7',keyInk:'#1E2A44',hexS:'#1E2A44'},
@@ -533,7 +534,8 @@ async function saveShipping(){const shipping=window._ship.map((r,i)=>({governora
  try{await api('/api/admin/shipping',{method:'POST',body:JSON.stringify({shipping,freeShippingOver:+$('#freeOver').value})});toast('Shipping saved')}catch(e){toast(e.message)}}
 async function importVendoor(){toast('Importing from Vendoor…');try{const r=await api('/api/admin/import-vendoor',{method:'POST',body:'{}'});toast('Fetched '+r.count+' Vendoor products')}catch(e){toast(e.message)}}
 /* init */
-async function loadProducts(first=true){const d=await api('/api/products');PRODUCTS=d.products;SHIPPING=d.shipping;FREE_OVER=d.freeOver;
+async function loadProducts(first=true){let d;try{d=await api('/api/products');if(!d.products||!d.products.length)throw new Error('empty')}catch(e){if(!window.SEED_CATALOG)throw e;d={products:window.SEED_CATALOG.products,shipping:window.SEED_CATALOG.shipping,freeOver:window.SEED_CATALOG.freeShippingOver}}
+ PRODUCTS=d.products;SHIPPING=d.shipping;FREE_OVER=d.freeOver;
  buildStage();if(first){setTheme(col().theme,true);$('#giant').innerHTML=giantHTML(prod().name);fitGiant();
  shoeEl(0,0).classList.add('on');renderMeta(false)}else renderMeta(false)}
 (async()=>{try{await loadProducts()}catch(e){toast('Could not load products')}

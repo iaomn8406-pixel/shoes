@@ -14,3 +14,10 @@ Admin sign-in: the email Mohamed set; password stored only as a scrypt hash (cha
 - Vendoor API (Atlas pattern, real endpoints): login /api/easy/orders/login, categories/products import, public cities/shipping, order forward /api/create/order with self-healing missing-key retry. Set env in .env.example values on the host (never commit secrets). VENDOOR_DRY_RUN=1 tests without real orders.
 - Shipping: live-checked from Vendoor cities API — Cairo 45 EGP, Beheira 50, North Sinai 45; governorates Vendoor lists as 0 use editable default base 80 EGP (admin > Shipping). Free over 1,500 EGP.
 - Email: Resend when RESEND_API_KEY set; otherwise stored in admin Emails outbox.
+
+## Vercel
+`api/index.js` exports the server handler; `vercel.json` rewrites all routes to it
+and bundles index/seed/db. Catalogue falls back to embedded `seed.js` /
+`products-seed.js` when the API or DB file is unavailable, so the hero loads
+locally, on Vercel, and even from file://. Supabase: see SUPABASE.md +
+supabase/schema.sql (optional; store works without it).

@@ -1,15 +1,4 @@
 {
-  "version": 2,
-  "builds": [
-    {
-      "src": "server.js",
-      "use": "@vercel/node"
-    }
-  ],
-  "routes": [
-    {
-      "src": "/(.*)",
-      "dest": "server.js"
-    }
-  ]
+  "functions": { "api/index.js": { "includeFiles": "{index.html,products-seed.js,seed.js,data/db.json}" } },
+  "rewrites": [ { "source": "/(.*)", "destination": "/api/index.js" } ]
 }
