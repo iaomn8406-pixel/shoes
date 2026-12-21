@@ -279,17 +279,33 @@ async function vendoorForward(order){
       const hit=resolveVendoorLocation(govs,order.customer.governorate,order.customer.area,govId,cityId);
       if(hit){govId=hit.gov.id;cityId=hit.city.id;order.customer.governorate=hit.gov.name;order.customer.area=hit.city.name;order.customer.governorateId=govId;order.customer.cityId=cityId;}}catch(e){return{forwarded:false,reason:'Vendoor locations: '+(e.message||e)}}
     if(!govId||!cityId)return{forwarded:false,reason:'Vendoor governorate/city not matched for "'+order.customer.governorate+'" / "'+(order.customer.area||'')+'"'};
+    // Resolve exact Vendoor variant (colour key spelling + size) per item;
+    // wrong spelling makes Vendoor PHP fail with: Attempt to read property "code" on null
+    const normAr=x=>String(x||'').trim().replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي');
+    const vProducts=[];
+    for(const i of order.items){
+      if(!i.vendoorId)return{forwarded:false,reason:'Product not linked to Vendoor: '+i.name};
+      let colour=i.colourAr||COLOUR_AR_REV[i.colour]||i.colour;
+      try{const raw=await vendoorDetail(i.vendoorId);const vars=(raw.variants&&typeof raw.variants==='object')?raw.variants:{};
+        const keys=Object.keys(vars);
+        const key=keys.find(k=>normAr(k)===normAr(colour))||keys.find(k=>normAr(COLOUR_AR[k.trim()]||'')===normAr(i.colour));
+        if(keys.length&&!key)return{forwarded:false,reason:'Vendoor colour not found for '+i.name+': '+i.colour+' (available: '+keys.join(', ')+')'};
+        if(key){colour=key;const sizes=(Array.isArray(vars[key])?vars[key]:[]).map(String);
+          if(sizes.length&&!sizes.includes(String(i.size)))return{forwarded:false,reason:'Vendoor size '+i.size+' not available for '+i.name+' '+key+' (available: '+sizes.join(', ')+')'};}
+      }catch(e){return{forwarded:false,reason:'Vendoor variant check failed for '+i.name+': '+(e.message||e)}}
+      vProducts.push({id:i.vendoorId,quantity:i.qty,price:i.price,attributes:{color:colour,size:String(i.size)}});
+    }
     const payload={name:order.customer.name,phone:order.customer.phone,another_phone:order.customer.phone2||order.customer.phone,
       governorate:govId,city:cityId,address:[order.customer.address,order.customer.area].filter(Boolean).join(' — '),
       modrator:'Mohamed Reda Sneakers',facebook_name:'',facebook_link:'',notes:order.customer.notes||'',
       shipping_cost:order.shipping,shipping_date:new Date().toISOString().slice(0,10),
-      products:order.items.map(i=>({id:i.vendoorId,quantity:i.qty,price:i.price,attributes:{color:i.colourAr||i.colour,size:String(i.size)}}))};
+      products:vProducts};
     for(let attempt=0;attempt<8;attempt++){
       const{r,j}=await vFetch('/api/create/order',{method:'POST',body:JSON.stringify(payload)});
       if(r.ok&&j.status!==0)return{forwarded:true,ref:j.data?.random_number||j.data?.order_code||j.data?.id||null};
       const m=String(j.msg||j.message||'').match(/undefined (?:array key|index) "([^"]+)"/i);
       if(m&&!(m[1] in payload)){payload[m[1]]='';continue}
-      return{forwarded:false,reason:'Vendoor: '+(j.msg||r.status)};
+      const em=String(j.msg||j.message||r.status);return{forwarded:false,reason:/read property .code. on null/i.test(em)?'Vendoor could not match this product colour/size — check the variant in admin, then Re-forward':('Vendoor: '+em)};
     }
     return{forwarded:false,reason:'Vendoor retry exhausted'};
   }catch(e){return{forwarded:false,reason:String(e.message||e)}}
