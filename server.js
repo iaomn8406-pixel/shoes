@@ -12,11 +12,17 @@ let db;try{db=JSON.parse(fs.readFileSync(DBF,'utf8'));if(!db.products||!db.produ
 for(const k of['users','orders','carts','events','outbox','messages','newsletter'])if(!Array.isArray(db[k]))db[k]=[];
 if(!db.shipping)db.shipping=SEED.shipping;if(db.freeShippingOver==null)db.freeShippingOver=SEED.freeShippingOver;
 const save=()=>{try{fs.mkdirSync(path.dirname(DBF),{recursive:true});const t=DBF+'.tmp';fs.writeFileSync(t,JSON.stringify(db,null,2));fs.renameSync(t,DBF)}catch(e){console.error('save failed (set Supabase env for persistence)',e.message)}};
+// Prompt theme per colourway name: fill missing/invalid themes (e.g. admin or
+// Supabase rows created without one) so no colourway falls back to a wrong
+// stage colour. A valid theme already in the data always wins.
+const THEME_BY_COLOUR={Black:'Panda','Black-White':'Panda','Black-Grey':'Panda',White:'Glacier',Beige:'Sandstone',Grey:'Glacier',Gray:'Glacier',Navy:'Navy',Burgundy:'Burgundy',Blue:'Aqua','Light Blue':'Aqua',Pink:'Rose',Red:'Coral',Orange:'Ember',Olive:'Olive',Purple:'Lavender',Lavender:'Lavender'};
+const VALID_THEMES=new Set(['Glacier','Aqua','Olive','Volt','Sandstone','Ember','Coral','Rose','Burgundy','Lavender','Navy','Panda']);
+const withThemes=products=>products.map(p=>({...p,colours:(p.colours||[]).map(c=>({...c,theme:VALID_THEMES.has(c.theme)?c.theme:(THEME_BY_COLOUR[c.name]||'Panda')}))}));
 // Optional Supabase catalogue read: used only when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set.
 async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.env.SUPABASE_SERVICE_ROLE_KEY;if(!url||!key)return null;
  try{const h={apikey:key,Authorization:'Bearer '+key};const[pr,sr]=await Promise.all([fetch(url+'/rest/v1/products?select=*&active=eq.true&order=sort_order',{headers:h}),fetch(url+'/rest/v1/shipping_rates?select=*',{headers:h})]);
  if(!pr.ok)return null;const rows=await pr.json();if(!rows.length)return null;
- const products=rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[]}));
+ const products=withThemes(rows.map(r=>({id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours:r.colours||[]})));
  let shipping=db.shipping;if(sr.ok){const srows=await sr.json();if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}
  return{products,shipping,freeOver:db.freeShippingOver,source:'supabase'}}catch(e){return null}}
 const uid=()=>crypto.randomBytes(8).toString('hex');
@@ -108,7 +114,7 @@ async function handler(req,res){
     if(limited(ip,p,120,60000))return send(res,429,{error:'Too many requests'});
     const s=auth(req),me=s&&s.userId?db.users.find(x=>x.id===s.userId):null,isAdmin=!!(s&&s.admin);
     if(p==='/api/health')return send(res,200,{ok:true,products:db.products.filter(x=>x.active).length,vendoorConfigured:vConfigured(),emailConfigured:!!process.env.RESEND_API_KEY});
-    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:db.products.filter(x=>x.active),shipping:db.shipping,freeOver:db.freeShippingOver,source:'seed'})}
+    if(p==='/api/products'&&req.method==='GET'){const sb=await supabaseCatalog();if(sb)return send(res,200,sb);return send(res,200,{products:withThemes(db.products.filter(x=>x.active)),shipping:db.shipping,freeOver:db.freeShippingOver,source:'seed'})}
     if(p==='/api/shipping'&&req.method==='GET')return send(res,200,{shipping:db.shipping,freeOver:db.freeShippingOver});
     // tracking (customer journey)
     if(p==='/api/track'&&req.method==='POST'){const b=await body(req);db.events.push({id:uid(),type:String(b.type||'view').slice(0,40),productId:b.productId||null,email:me?me.email:(b.email||null),session:String(b.session||'').slice(0,40),at:new Date().toISOString()});if(db.events.length>5000)db.events=db.events.slice(-5000);save();return send(res,200,{ok:true})}
@@ -223,10 +229,11 @@ async function handler(req,res){
   let fp=path.join(ROOT,p==='/'?'index.html':decodeURIComponent(p));
   if(!fp.startsWith(ROOT)||fp.includes(path.join('data','db.json'))||['server.js','seed.js'].includes(path.basename(fp)))return send(res,404,{error:'Not found'});
   fs.readFile(fp,(err,data)=>{if(err){ // SPA fallback for /admin etc
-      res.writeHead(200,{'Content-Type':MIME['.html']});return res.end(INDEX_HTML)}
+      res.writeHead(200,{'Content-Type':MIME['.html'],'Cache-Control':'no-cache'});return res.end(INDEX_HTML)}
     const type=MIME[path.extname(fp)]||'application/octet-stream';
-    if((req.headers['accept-encoding']||'').includes('gzip')&&data.length>2048){const gz=zlib.gzipSync(data);res.writeHead(200,{'Content-Type':type,'Content-Encoding':'gzip','Cache-Control':'public, max-age=3600'});return res.end(gz)}
-    res.writeHead(200,{'Content-Type':type,'Cache-Control':'public, max-age=3600'});res.end(data)});
+    const cache=type.startsWith('text/html')?'no-cache':'public, max-age=3600';
+    if((req.headers['accept-encoding']||'').includes('gzip')&&data.length>2048){const gz=zlib.gzipSync(data);res.writeHead(200,{'Content-Type':type,'Content-Encoding':'gzip','Cache-Control':cache});return res.end(gz)}
+    res.writeHead(200,{'Content-Type':type,'Cache-Control':cache});res.end(data)});
   }catch(e){send(res,500,{error:String(e.message||e)})}
 }
 const server=http.createServer(handler);
