@@ -29,12 +29,17 @@ async function sbFetch(path,opts={}){const{url,key}=sbEnv();
  const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}
  if(!r.ok)throw new Error('Supabase '+r.status+': '+String((j&&(j.message||j.hint))||t).slice(0,180));
  return j}
+function shortNameOf(name){const n=String(name||'').trim();
+ const code=n.match(/[A-Za-z]{1,6}\d{1,4}[A-Za-z]?/);
+ const latin=n.replace(/[^A-Za-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+ if(/[\u0600-\u06FF]/.test(n))return code?code[0].toUpperCase():(latin||'SNEAKERS');
+ return n.length>26?n.split(' ').slice(0,3).join(' '):n}
 const sbRow=p=>({slug:p.id,vendoor_id:p.vendoorId||null,name:p.name,price:p.price,compare_at_price:p.compareAtPrice||null,
  stock:p.stock??50,active:p.active!==false,category:p.category||'Sneakers',sizes:p.sizes||[],fit:p.fit||'',
  description:p.description||'',colours:p.colours||[],sort_order:p.sortOrder||0,updated_at:new Date().toISOString()});
 const sbProd=r=>{const colours=(r.colours||[]).filter(c=>c&&!c._meta);
  const meta=((r.colours||[]).find(c=>c&&c._meta)||{})._meta||{};
- return{id:r.slug,vendoorId:r.vendoor_id,name:r.name,price:+r.price,stock:r.stock,active:r.active,
+ return{id:r.slug,vendoorId:r.vendoor_id,name:r.name,shortName:shortNameOf(r.name),price:+r.price,stock:r.stock,active:r.active,
  category:r.category,sizes:r.sizes||[],fit:r.fit||'',description:r.description||'',colours,
  compareAtPrice:(r.compare_at_price??meta.compare_at_price)?+(r.compare_at_price??meta.compare_at_price):null}};
 // Older Supabase tables may lack newer columns (e.g. compare_at_price added
@@ -108,7 +113,7 @@ async function supabaseCatalog(){const m=await mergedProducts();
  let shipping=db.shipping;
  if(sbOn()){try{const srows=await sbFetch('shipping_rates?select=*');
    if(srows.length)shipping=srows.map(r=>({governorate:r.governorate,cost:+r.cost}))}catch{}}
- return{products:withThemes(m.products.filter(x=>x.active)),shipping,freeOver:db.freeShippingOver,
+ return{products:withThemes(m.products.filter(x=>x.active).map(p=>({...p,shortName:p.shortName||shortNameOf(p.name)}))),shipping,freeOver:db.freeShippingOver,
   freeShippingEnabled:!!db.freeShippingEnabled,source:m.persistence,persistenceError:m.error||''}}
 
 // Orders persist to Supabase too (serverless /tmp JSON loses them between

@@ -478,13 +478,17 @@ function setTheme(name,instant){const t=THEMES[name]||THEMES.Ember;const root=do
  for(const k in t)root.style.setProperty('--'+k,t[k]);
  document.querySelector('meta[name=theme-color]').content=t.bgA;
  if(instant)requestAnimationFrame(()=>root.classList.remove('notr'))}
-function giantHTML(name){const words=name.toUpperCase().split(' ');const mid=Math.ceil(words.length/2);
+function giantName(p){const raw=String((p&&p.shortName)||(p&&p.name)||'SNEAKERS');
+ if(!/[\u0600-\u06FF]/.test(raw))return raw;
+ const code=raw.match(/[A-Za-z]{1,6}\d{1,4}[A-Za-z]?/)||String(p.name||'').match(/[A-Za-z]{1,6}\d{1,4}[A-Za-z]?/);
+ return code?code[0].toUpperCase():'SNEAKERS'}
+function giantHTML(name){name=String(name).replace(/[\u0600-\u06FF]+/g,' ').replace(/\s+/g,' ').trim()||'SNEAKERS';const words=name.toUpperCase().split(' ');const mid=Math.ceil(words.length/2);
  const w=arr=>`<span class="w">${arr.join(' ').split('').map(c=>c===' '?'<span class="sp"></span>':`<span class="ch">${c}</span>`).join('')}</span>`;
  return w(words.slice(0,mid))+'<span class="sp"></span>'+(words.length>1?w(words.slice(mid)):'')}
 function fitGiant(){const g=$('#giant');g.style.setProperty('--gk',1);
  const ref=document.createElement('span');ref.style.cssText='position:absolute;visibility:hidden;font-weight:900;letter-spacing:-.05em;font-size:100px;white-space:nowrap;font-family:SG';
  ref.textContent='AERO DRIFT';document.body.append(ref);const refW=ref.offsetWidth;
- ref.textContent=(prod().shortName||prod().name).toUpperCase();const curW=ref.offsetWidth;ref.remove();
+ ref.textContent=giantName(prod()).toUpperCase();const curW=ref.offsetWidth;ref.remove();
  g.style.setProperty('--gk',Math.min(1.15,refW/Math.max(curW,1)).toFixed(3))}
 function buildStage(){
  const sf=$('#shoeFloat');sf.innerHTML='';
@@ -507,10 +511,10 @@ function renderMeta(animate=true){
    out.onfinish=()=>{if(my!==el._swapToken)return;out.cancel();el.textContent=text;
      const inn=el.animate([{transform:'translateY(100%)',opacity:0},{transform:'translateY(0)',opacity:1}],{duration:420,easing:'cubic-bezier(.22,1,.36,1)',fill:'forwards'});
      inn.onfinish=()=>{if(my!==el._swapToken)return;inn.cancel();el._swapBusy=false}}};
- swap($('#pName'),p.name);swap($('#pSub'),`${p.category} · ${c.name}`);$('#pNum').textContent=String(cur+1).padStart(2,'0');
+ $('#pName').dir=/[\u0600-\u06FF]/.test(p.name)?'rtl':'ltr';swap($('#pName'),p.name);swap($('#pSub'),`${p.category} · ${c.name}`);$('#pNum').textContent=String(cur+1).padStart(2,'0');
  document.title=p.name+' — Sneakers';
  $('#avatar').src=c.image;
- $('#descTitle').innerHTML=p.name+' — '+priceHtml(p);
+ $('#descTitle').dir=/[\u0600-\u06FF]/.test(p.name)?'rtl':'ltr';$('#descTitle').innerHTML=p.name+' — '+priceHtml(p);
  const dt=$('#descText');dt.textContent=((p.description||'').slice(0,160))+' '+(p.fit||'');dt.dir=/[\u0600-\u06FF]/.test(p.description||'')?'rtl':'ltr';dt.style.textAlign=dt.dir==='rtl'?'right':'';
  $('#addLab').textContent='Add to bag  '+money(p.price);
  $('#wishLab').textContent=wishlist.has(p.id)?'Wishlisted ♥':'Wishlist';
@@ -564,7 +568,7 @@ function go(i,dir=1,colourIdx=0){
  if(i===cur&&colourIdx===curColour){enforceShoe();return}
  const oldCur=cur,oldEl=shoeEl(cur,curColour);cur=i;curColour=colourIdx;curSize=null;
  const newEl=shoeEl(cur,curColour);
- setTheme(themeFor(col()));if(i!==oldCur)swapGiant(prod().shortName||prod().name);renderMeta();track(i!==oldCur?'view':'colour',prod().id);
+ setTheme(themeFor(col()));if(i!==oldCur)swapGiant(giantName(prod()));renderMeta();track(i!==oldCur?'view':'colour',prod().id);
  if(reduced||!oldEl||oldEl===newEl||!newEl){enforceShoe();return}
  busy=true;
  cancelAnims(oldEl);cancelAnims(newEl);
@@ -1028,7 +1032,7 @@ async function importVendoor(){toast('Importing from Vendoor…');try{const r=aw
 /* init */
 async function loadProducts(first=true){let d;try{d=await api('/api/products');if(!d.products||!d.products.length)throw new Error('empty')}catch(e){if(!window.SEED_CATALOG)throw e;d={products:window.SEED_CATALOG.products,shipping:window.SEED_CATALOG.shipping,freeOver:window.SEED_CATALOG.freeShippingOver,freeShippingEnabled:window.SEED_CATALOG.freeShippingEnabled}}
  PRODUCTS=d.products;SHIPPING=d.shipping;FREE_OVER=d.freeOver;FREE_ENABLED=!!d.freeShippingEnabled;updateShip();
- buildStage();if(first){setTheme(themeFor(col()),true);$('#giant').innerHTML=giantHTML(prod().shortName||prod().name);fitGiant();
+ buildStage();if(first){setTheme(themeFor(col()),true);$('#giant').innerHTML=giantHTML(giantName(prod()));fitGiant();
  shoeEl(0,0).classList.add('on');renderMeta(false)}else renderMeta(false)}
 (async()=>{try{await loadProducts()}catch(e){toast('Could not load products')}
  try{const me=await api('/api/auth/me');if(me.user){user=me.user;$('#acctBtn').textContent='Hi '+user.name.split(' ')[0]}}catch{}
