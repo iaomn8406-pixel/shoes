@@ -91,7 +91,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}img{us
 .act:hover .key{transform:scale(1.1)}
 .act.x{--x:56;--y:856}.act.y{--x:1022;--y:856}.act.b{--x:1388;--y:856}
 .badge{position:absolute;top:calc(-6*var(--u));right:calc(-8*var(--u));min-width:calc(18*var(--u));height:calc(18*var(--u));padding:0 calc(4*var(--u));border-radius:calc(9*var(--u));background:var(--burnt);color:#fff;font-size:calc(11*var(--u));font-weight:800;display:flex;align-items:center;justify-content:center;transform:scale(0)}
-.topnav{position:absolute;top:calc(24*var(--u));left:50%;transform:translateX(-50%);z-index:6;display:flex;gap:calc(10*var(--u))}
+.topnav{position:absolute;top:calc(24*var(--u));left:0;right:0;margin-inline:auto;width:max-content;max-width:96vw;transform:none;z-index:6;display:flex;gap:calc(10*var(--u))}
 .topnav button{padding:calc(8*var(--u)) calc(18*var(--u));border-radius:999px;background:rgba(255,255,255,.75);font-weight:700;font-size:calc(15*var(--u));color:var(--keyInk);backdrop-filter:blur(6px)}
 .flyer{position:fixed;z-index:60;pointer-events:none}.flyer img{width:100%;height:100%;object-fit:contain}
 .pre .giant .ch{transform:translateY(105%)}
@@ -367,7 +367,7 @@ th{color:var(--navy)}th,td{border-bottom-color:#E3EAF4}
 <svg width="0" height="0" style="position:absolute"><symbol id="hexS" viewBox="0 0 100 112"><path d="M50 5 L93 30 L93 82 L50 107 L7 82 L7 30 Z" fill="#fff" stroke="var(--hexS)" stroke-width="8" stroke-linejoin="round"/></symbol></svg>
 <div class="stage pre" id="stage">
  <div class="mobilelogo" role="img" aria-label="Sneakers"><div class="brandlogo"></div></div>
-  <nav class="topnav px" data-d="6"><button onclick="openShop()">Shop all</button><button onclick="openCart()">Bag <span id="navCount"></span></button><button id="acctBtn" onclick="openAccount()">Sign in</button><button onclick="openTrack()">Track order</button><button id="adminBtn" onclick="location.hash='admin';openAdmin()">Admin</button></nav>
+  <nav class="topnav px" data-d="6"><button onclick="openShop()">Shop all</button><button onclick="openCart()">Bag <span id="navCount"></span></button><button id="acctBtn" onclick="openAccount()">Sign in</button><button onclick="openTrack()">Track order</button><button id="adminBtn" style="display:none" onclick="location.hash='admin';openAdmin()">Admin</button></nav>
  <div class="acct tl px" data-d="8">
    <div class="hexwrap"><svg class="hx"><use href="#hexS"/></svg><div class="hexin"><img id="avatar" alt=""></div></div>
    
@@ -779,7 +779,7 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='authForm')return;
    user=u;$('#acctBtn').textContent='Hi '+u.name.split(' ')[0];toast('Welcome '+u.name);
    cart.length?openCheckout():closeOv();
  }catch(err){$('#authErr').textContent=err.message}});
-async function logout(){await api('/api/auth/logout',{method:'POST'}).catch(()=>{});user=null;$('#acctBtn').textContent='Sign in';closeOv()}
+async function logout(){await api('/api/auth/logout',{method:'POST'}).catch(()=>{});user=null;setAdminUI(false);$('#acctBtn').textContent='Sign in';if(location.hash==='#admin')openAdmin();else closeOv()}
 function openTrack(){openOv(`<h2>Track your order</h2><p class="sub2">Order code + last 4 digits of your phone.</p>
  <form id="trForm"><div class="row"><div><label>Order code</label><input name="code" required placeholder="SNK-XXXXXX"></div>
  <div><label>Phone last 4</label><input name="phone" required maxlength="4" pattern="[0-9]{4}"></div></div>
@@ -789,13 +789,16 @@ function openTrack(){openOv(`<h2>Track your order</h2><p class="sub2">Order code
    $('#trOut').innerHTML=`<b>${o.code}</b> · <span class="pill2">${o.status}</span> · ${money(o.total)}<br>`+o.history.map(h=>`${h.status} — ${new Date(h.at).toLocaleString()}`).join('<br>');
   }catch(err){$('#trErr').textContent=err.message}}}
 /* ---------- admin ---------- */
+let isAdmin=false;
+function setAdminUI(v){isAdmin=!!v;const b=$('#adminBtn');if(b)b.style.display=isAdmin?'':'none'}
+async function refreshAdminUI(){try{const me=await api('/api/auth/me');setAdminUI(me.admin);return me.admin}catch{setAdminUI(false);return false}}
 async function openAdmin(){try{const me=await api('/api/auth/me');if(me.admin)return adminHome()}catch{}
  openOv(`<h2>Admin sign in</h2><p class="sub2">Store management only.</p>
  <form id="admForm"><label>Email</label><input name="email" type="email" required>
  <label>Password</label><input name="password" type="password" required>
  <div class="err" id="admErr"></div><button class="btn dark">Sign in to admin</button></form>`);
  $('#admForm').onsubmit=async e=>{e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));
-  try{await api('/api/admin/login',{method:'POST',body:JSON.stringify(fd)});adminHome()}
+  try{await api('/api/admin/login',{method:'POST',body:JSON.stringify(fd)});setAdminUI(true);adminHome()}
   catch(err){$('#admErr').textContent=err.message}}}
 async function adminHome(tab='overview'){
  const tabs=[['overview','Overview'],['orders','Orders'],['products','Products'],['carts','Abandoned carts'],['customers','Customers'],['events','Journey'],['shipping','Shipping'],['outbox','Emails']];
@@ -958,7 +961,7 @@ async function loadProducts(first=true){let d;try{d=await api('/api/products');i
   $('#shoeWrap').animate([{opacity:0,transform:'translate(-50%,-64%) scale(.94) rotate(-4deg)'},{opacity:1,offset:.35},{transform:'translate(-50%,-48.8%) scale(1.005) rotate(.4deg)',offset:.72},{opacity:1,transform:'translate(-50%,-50%)'}],{duration:1500,delay:380,easing:'cubic-bezier(.33,1,.68,1)',fill:'backwards'});
   $('#shadow').animate([{opacity:0,scale:'.5 .6'},{opacity:1,scale:'1 1'}],{duration:1300,delay:520,fill:'backwards'});
   const fade=(sel,delay,dy=14)=>$$(sel).forEach(el=>el.animate([{opacity:0,transform:`translateY(${dy}px)`},{opacity:1,transform:'translateY(0)'}],{duration:800,delay,easing:'cubic-bezier(.22,1,.36,1)',fill:'backwards'}));
-  fade('.acct',650);fade('.prod .brandchip',720);fade('.prow,.frow',800,12);fade('.desc',1000);fade('.ship',1080);fade('.act',1120,10);fade('.topnav',600);fade('.colours,.sizes',1150,10);
+  fade('.acct',650);fade('.prod .brandchip',720);fade('.prow,.frow',800,12);fade('.desc',1000);fade('.ship',1080);fade('.act',1120,10);$('.topnav').animate([{opacity:0},{opacity:1}],{duration:800,delay:600,easing:'ease',fill:'backwards'});fade('.colours,.sizes',1150,10);
   $$('.arrow,.thumb').forEach((el,k)=>el.animate([{opacity:0,scale:.55},{opacity:1,scale:1}],{duration:700,delay:760+k*55,easing:'cubic-bezier(.34,1.56,.64,1)',fill:'backwards'}));
   $('#pill').animate([{clipPath:'inset(60% 0 0 0 round 999px)'},{clipPath:'inset(0 round 999px)'}],{duration:700,delay:980,fill:'backwards'});
   setTimeout(()=>{introDone=true;startAuto();positionPill()},2100)};
@@ -967,7 +970,7 @@ async function loadProducts(first=true){let d;try{d=await api('/api/products');i
  Promise.race([Promise.all([document.fonts.ready,firstImg.decode().catch(()=>{})]),
    new Promise(r=>setTimeout(r,2500))]).then(intro);
  setTimeout(intro,4000);
- if(location.hash==='#admin')openAdmin();
+ refreshAdminUI().then(()=>{if(location.hash==='#admin')openAdmin()});
  addEventListener('hashchange',()=>{if(location.hash==='#admin')openAdmin()});
  addEventListener('resize',()=>{fitGiant();positionPill()});
 })();

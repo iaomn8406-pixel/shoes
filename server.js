@@ -28,13 +28,22 @@ async function supabaseCatalog(){const url=process.env.SUPABASE_URL,key=process.
 const uid=()=>crypto.randomBytes(8).toString('hex');
 const hashPw=(pw,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(pw,salt,64).toString('hex');
 const checkPw=(pw,stored)=>{try{const[s,h]=stored.split(':');return crypto.timingSafeEqual(Buffer.from(h,'hex'),crypto.scryptSync(pw,s,64))}catch{return false}};
-const sessions=new Map(); // token -> {userId, admin}
+// Stateless signed session cookie: in-memory sessions die between serverless
+// instances, which logged the admin out on refresh. HMAC token persists.
+const SESSION_SECRET=process.env.SESSION_SECRET||process.env.ADMIN_PASSWORD_HASH||(db.admin&&db.admin.passwordHash)||'snk-dev-secret';
+const b64u=b=>Buffer.from(b).toString('base64url');
+function signSession(payload){const body=b64u(JSON.stringify({...payload,exp:Date.now()+30*864e5}));
+ const sig=crypto.createHmac('sha256',SESSION_SECRET).update(body).digest('base64url');return body+'.'+sig}
+function readSession(tok){try{const[body,sig]=String(tok).split('.');if(!body||!sig)return null;
+ const want=crypto.createHmac('sha256',SESSION_SECRET).update(body).digest('base64url');
+ if(sig.length!==want.length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(want)))return null;
+ const p=JSON.parse(Buffer.from(body,'base64url').toString());return p.exp>Date.now()?p:null}catch{return null}}
 const rate=new Map();
 function limited(ip,key,max,win){const k=ip+key,now=Date.now(),a=(rate.get(k)||[]).filter(t=>now-t<win);a.push(now);rate.set(k,a);return a.length>max}
 function send(res,code,obj,headers={}){const b=Buffer.from(JSON.stringify(obj));res.writeHead(code,{'Content-Type':'application/json','Content-Length':b.length,...headers});res.end(b)}
 function body(req){return new Promise(r=>{let d='';req.on('data',c=>{d+=c;if(d.length>4e6)req.destroy()});req.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch{r({})}})})}
-function auth(req){const c=req.headers.cookie||'',m=c.match(/sid=([a-f0-9]+)/);return m?sessions.get(m[1]):null}
-function setSid(res,s){const t=crypto.randomBytes(24).toString('hex');sessions.set(t,s);return {'Set-Cookie':`sid=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${7*86400}`}}
+function auth(req){const c=req.headers.cookie||'',m=c.match(/sid=([^;]+)/);return m?readSession(decodeURIComponent(m[1])):null}
+function setSid(res,s){return {'Set-Cookie':`sid=${signSession(s)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30*86400}`}}
 const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,phone:u.phone||''}:null;
 const ADMIN_EMAIL=(process.env.ADMIN_EMAIL||'iaomn8406@gmail.com').toLowerCase();
 const ADMIN_HASH=process.env.ADMIN_PASSWORD_HASH||(db.admin&&db.admin.passwordHash)||'';
@@ -201,7 +210,7 @@ async function handler(req,res){
       if(!user||!checkPw(String(b.password||''),user.pass))return send(res,401,{error:'Wrong email or password'});
       return send(res,200,{user:pubUser(user)},setSid(res,{userId:user.id}))}
     if(p==='/api/auth/me')return send(res,200,{user:pubUser(me),admin:isAdmin});
-    if(p==='/api/auth/logout'&&req.method==='POST'){const m=(req.headers.cookie||'').match(/sid=([a-f0-9]+)/);if(m)sessions.delete(m[1]);return send(res,200,{ok:true},{'Set-Cookie':'sid=; HttpOnly; Path=/; Max-Age=0'})}
+    if(p==='/api/auth/logout'&&req.method==='POST'){return send(res,200,{ok:true},{'Set-Cookie':'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0'})}
     // orders — account required, idempotent, stock-checked, saved BEFORE Vendoor/email
     if(p==='/api/orders'&&req.method==='POST'){
       if(!me)return send(res,401,{error:'Sign in required to order'});
